@@ -285,6 +285,7 @@ $collaboratoriReperibilita = array_values(array_filter($listaCollaboratori, func
 $mesiNomi = [1=>'Gennaio', 2=>'Febbraio', 3=>'Marzo', 4=>'Aprile', 5=>'Maggio', 6=>'Giugno', 7=>'Luglio', 8=>'Agosto', 9=>'Settembre', 10=>'Ottobre', 11=>'Novembre', 12=>'Dicembre'];
 $nomeMeseCorrente = $mesiNomi[$mese_selezionato] ?? '';
 $larghezzaColGiornoStampa = round(90 / max(1, $giorni_nel_mese), 4);
+$larghezzaMobileTabellaPx = 112 + ($giorni_nel_mese * 34);
 ?>
 <!DOCTYPE html>
 <html lang="it">
@@ -295,16 +296,60 @@ $larghezzaColGiornoStampa = round(90 / max(1, $giorni_nel_mese), 4);
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.0/font/bootstrap-icons.css">
     <style>
+        html, body { max-width: 100%; overflow-x: hidden; }
         body { background-color: #f8fafc; color: #334155; font-family: system-ui, sans-serif; padding-bottom: 50px; }
         .card { border: none; border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,0.04); background: #fff; }
+        .table-responsive { overflow-x: auto; -webkit-overflow-scrolling: touch; max-width: 100%; }
         .table-planner { border-collapse: separate; border-spacing: 0; width: 100%; table-layout: fixed; }
         .table-planner th, .table-planner td { text-align: center; vertical-align: middle; font-size: 0.75rem; padding: 4px 2px; border: 1px solid #cbd5e1; }
-        .col-collaboratore { text-align: left !important; padding-left: 8px !important; width: 170px !important; background: #fff !important; position: sticky; left: 0; z-index: 4; }
+        .col-collaboratore { text-align: left !important; padding-left: 8px !important; width: 170px !important; background: #fff !important; position: sticky; left: 0; z-index: 4; box-shadow: 2px 0 4px rgba(15, 23, 42, 0.06); }
         .th-giorno { width: 32px !important; background-color: #334155; color: #fff; position: sticky; top: 0; z-index: 3; }
         .th-giorno.weekend { background-color: #0f172a !important; color: #94a3b8 !important; }
         .weekend-col { background-color: #f1f5f9 !important; }
-        .badge-turno { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 20px; font-size: 0.65rem; font-weight: 700; border-radius: 4px; }
-        .cell-container { display: flex; flex-direction: row; align-items: center; justify-content: center; gap: 1px; flex-wrap: nowrap; }
+        .badge-turno { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; height: 20px; padding: 0 3px; font-size: 0.65rem; font-weight: 700; border-radius: 4px; white-space: nowrap; }
+        .cell-container { display: flex; flex-direction: row; align-items: center; justify-content: center; gap: 2px; flex-wrap: nowrap; }
+
+        @media (max-width: 767.98px) {
+            .navbar .container-fluid { flex-wrap: nowrap; gap: 6px; }
+            .navbar-brand { font-size: 0.95rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+            .table-planner {
+                width: <?php echo $larghezzaMobileTabellaPx; ?>px !important;
+                min-width: <?php echo $larghezzaMobileTabellaPx; ?>px !important;
+                table-layout: fixed !important;
+            }
+            .col-collaboratore {
+                width: 112px !important;
+                min-width: 112px !important;
+                max-width: 112px !important;
+                padding-left: 6px !important;
+                padding-right: 4px !important;
+            }
+            .col-collaboratore .fw-bold {
+                font-size: 0.72rem;
+                line-height: 1.15;
+            }
+            .col-collaboratore .text-muted {
+                font-size: 0.56rem !important;
+            }
+            .th-giorno {
+                width: 34px !important;
+                min-width: 34px !important;
+                font-size: 0.68rem;
+                padding: 3px 1px !important;
+            }
+            .table-planner td {
+                width: 34px !important;
+                min-width: 34px !important;
+                padding: 3px 1px !important;
+                font-size: 0.68rem;
+            }
+            .badge-turno {
+                min-width: 22px;
+                height: 19px;
+                padding: 0 2px;
+                font-size: 0.58rem;
+            }
+        }
 
         .sezione-stampa-reperibilita { display: none; }
 
@@ -317,6 +362,7 @@ $larghezzaColGiornoStampa = round(90 / max(1, $giorni_nel_mese), 4);
         @media print {
             @page { size: A4 landscape; margin: 4mm; }
             .print-hide { display: none !important; }
+            html, body { overflow: visible !important; max-width: none !important; }
             body { background: #fff !important; font-size: 7pt !important; color: #000 !important; padding-bottom: 0 !important; margin: 0 !important; box-sizing: border-box; }
             .container-fluid { padding-left: 0 !important; padding-right: 0 !important; width: 100% !important; max-width: 100% !important; box-sizing: border-box; }
             .card { box-shadow: none !important; border: none !important; margin-bottom: 0 !important; width: 100% !important; max-width: 100% !important; }
@@ -328,6 +374,7 @@ $larghezzaColGiornoStampa = round(90 / max(1, $giorni_nel_mese), 4);
             body.print-mode-turni .sezione-stampa-turni { display: block !important; width: 100% !important; max-width: 100% !important; }
             body.print-mode-turni .table-planner {
                 width: 100% !important;
+                min-width: 0 !important;
                 max-width: 100% !important;
                 table-layout: fixed !important;
                 border-collapse: collapse !important;
@@ -341,9 +388,12 @@ $larghezzaColGiornoStampa = round(90 / max(1, $giorni_nel_mese), 4);
                 border: 0.75px solid #94a3b8 !important;
                 overflow: hidden !important;
                 box-sizing: border-box !important;
+                width: auto !important;
+                min-width: 0 !important;
             }
             body.print-mode-turni .col-collaboratore {
                 position: static !important;
+                box-shadow: none !important;
                 width: 72px !important;
                 min-width: 72px !important;
                 max-width: 72px !important;
@@ -369,6 +419,7 @@ $larghezzaColGiornoStampa = round(90 / max(1, $giorni_nel_mese), 4);
             }
             body.print-mode-turni .badge-turno {
                 width: 17px !important;
+                min-width: 0 !important;
                 height: 13px !important;
                 font-size: 4.9pt !important;
                 border-radius: 2px !important;
@@ -406,6 +457,7 @@ $larghezzaColGiornoStampa = round(90 / max(1, $giorni_nel_mese), 4);
             body.print-mode-reperibilita .sezione-stampa-reperibilita { display: block !important; width: 100% !important; max-width: 100% !important; page-break-inside: avoid; }
             body.print-mode-reperibilita .table-planner {
                 width: 100% !important;
+                min-width: 0 !important;
                 max-width: 100% !important;
                 table-layout: fixed !important;
                 border-collapse: collapse !important;
@@ -426,9 +478,12 @@ $larghezzaColGiornoStampa = round(90 / max(1, $giorni_nel_mese), 4);
                 border: 0.9px solid #64748b !important;
                 overflow: hidden !important;
                 box-sizing: border-box !important;
+                width: auto !important;
+                min-width: 0 !important;
             }
             body.print-mode-reperibilita .col-collaboratore {
                 position: static !important;
+                box-shadow: none !important;
                 width: 78px !important;
                 min-width: 78px !important;
                 max-width: 78px !important;
@@ -455,6 +510,7 @@ $larghezzaColGiornoStampa = round(90 / max(1, $giorni_nel_mese), 4);
             body.print-mode-reperibilita .badge-turno {
                 height: 16px !important;
                 width: 23px !important;
+                min-width: 0 !important;
                 font-size: 6pt !important;
                 border-radius: 3px !important;
             }
@@ -534,14 +590,14 @@ $larghezzaColGiornoStampa = round(90 / max(1, $giorni_nel_mese), 4);
     <nav class="navbar navbar-expand-lg navbar-dark bg-dark mb-4 print-hide">
         <div class="container-fluid">
             <a class="navbar-brand fw-bold" href="dashboard.php"><i class="bi bi-hospital"></i> PRO-TUR | Planner</a>
-            <div class="ms-auto">
+            <div class="ms-auto d-flex gap-1 flex-shrink-0">
                 <a href="dashboard.php" class="btn btn-outline-light btn-sm">Dashboard</a>
                 <a href="logout.php" class="btn btn-danger btn-sm">Logout</a>
             </div>
         </div>
     </nav>
 
-    <div class="container-fluid px-4">
+    <div class="container-fluid px-2 px-md-4">
         <!-- Filtri e Stampa -->
         <div class="card p-3 mb-3 print-hide">
             <form method="GET" action="planner.php" id="formFiltroPlanner" class="row g-2 align-items-center">
