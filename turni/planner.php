@@ -31,6 +31,24 @@ function is_profilo_medico_griglia(array $utente): bool {
     return false;
 }
 
+function classifica_profilo_griglia(array $utente): string {
+    $testo = strtolower(str_replace(['-', '_', '.'], ' ', trim(
+        ($utente['qualifica'] ?? '') . ' ' .
+        ($utente['ruolo'] ?? '') . ' ' .
+        ($utente['profilo'] ?? '')
+    )));
+    if ($testo === '') {
+        return 'ALTRO';
+    }
+    if (preg_match('/\b(oss|operatore socio sanitario)\b/', $testo)) {
+        return 'OSS';
+    }
+    if (preg_match('/\b(infermier\w*|cpsi|coordinat\w*)\b/', $testo)) {
+        return 'INFERMIERE';
+    }
+    return 'ALTRO';
+}
+
 function is_escluso_stampa_reperibilita(array $utente): bool {
     if (($utente['squadra_norm'] ?? '') === 'MATTINIERO') {
         return true;
@@ -49,6 +67,19 @@ function is_escluso_stampa_reperibilita(array $utente): bool {
     }
     return false;
 }
+
+// Filtro profilo (tutti | infermieri | oss)
+$filtro_profilo = strtolower(trim((string)($_GET['profilo'] ?? 'tutti')));
+if (!in_array($filtro_profilo, ['tutti', 'infermieri', 'oss'], true)) {
+    $filtro_profilo = 'tutti';
+}
+
+$etichetteProfilo = [
+    'tutti' => 'Tutti',
+    'infermieri' => 'Infermieri',
+    'oss' => 'OSS'
+];
+$nome_profilo_selezionato = $etichetteProfilo[$filtro_profilo] ?? 'Tutti';
 
 // 2. Reparti disponibili
 $reparti_disponibili = [];
@@ -103,6 +134,9 @@ $baseQueryPlanner = [];
 if ($reparto_selezionato !== '') {
     $baseQueryPlanner['reparto_id'] = $reparto_selezionato;
 }
+if ($filtro_profilo !== 'tutti') {
+    $baseQueryPlanner['profilo'] = $filtro_profilo;
+}
 
 $urlMesePrec = 'planner.php?' . http_build_query(array_merge($baseQueryPlanner, [
     'mese' => max(1, min(12, intval(date('n', $tsMesePrec)))),
@@ -135,7 +169,7 @@ if (is_array($resTipologie) && !isset($resTipologie['error'])) {
     }
 }
 
-// 5. Recupero Collaboratori, Esclusione Profilo Medico e Filtraggio per Reparto
+// 5. Recupero Collaboratori, Esclusione Profilo Medico, Filtraggio Reparto e Profilo (OSS / Infermieri)
 $mappaUtenti = [];
 $listaCollaboratori = [];
 $resCollab = supabase_request("staging_utenti?select=id,nome,ruolo,qualifica,reparto_id,squadra&order=nome.asc");
@@ -148,6 +182,14 @@ if (is_array($resCollab) && !isset($resCollab['error'])) {
 
         $repCollabId = $c['reparto_id'] ?? $c['id_reparto'] ?? $c['reparto'] ?? '';
         if ($reparto_selezionato !== '' && (string)$repCollabId !== (string)$reparto_selezionato) {
+            continue;
+        }
+
+        $catProfilo = classifica_profilo_griglia($c);
+        if ($filtro_profilo === 'oss' && $catProfilo !== 'OSS') {
+            continue;
+        }
+        if ($filtro_profilo === 'infermieri' && $catProfilo !== 'INFERMIERE') {
             continue;
         }
 
@@ -164,6 +206,7 @@ if (is_array($resCollab) && !isset($resCollab['error'])) {
             $c['squadra_norm'] = 'SENZA_SQUADRA';
         }
 
+        $c['profilo_cat'] = $catProfilo;
         $c['reparto_id'] = $repCollabId;
         $mappaUtenti[$c['id']] = $c;
         $listaCollaboratori[] = $c;
@@ -603,7 +646,7 @@ $larghezzaMobileTabellaPx = 112 + ($giorni_nel_mese * 34);
             <form method="GET" action="planner.php" id="formFiltroPlanner" class="row g-2 align-items-center">
                 <div class="col-lg-3">
                     <h5 class="fw-bold mb-0"><i class="bi bi-calendar3 text-primary"></i> <?php echo "$nomeMeseCorrente $anno_selezionato"; ?></h5>
-                    <small class="text-muted">Reparto: <strong><?php echo htmlspecialchars($nome_reparto_selezionato); ?></strong></small>
+                    <small class="text-muted">Reparto: <strong><?php echo htmlspecialchars($nome_reparto_selezionato); ?></strong> · Profilo: <strong><?php echo htmlspecialchars($nome_profilo_selezionato); ?></strong></small>
                 </div>
                 <div class="col-lg-6 d-flex gap-2 flex-wrap align-items-center">
                     <?php if (($is_super_admin || $is_capo_personale) && !empty($reparti_disponibili)) { ?>
@@ -614,6 +657,12 @@ $larghezzaMobileTabellaPx = 112 + ($giorni_nel_mese * 34);
                             <?php } ?>
                         </select>
                     <?php } ?>
+
+                    <select name="profilo" class="form-select form-select-sm" onchange="this.form.submit()" style="width: auto;" aria-label="Filtro profilo OSS e Infermieri">
+                        <option value="tutti" <?php echo ($filtro_profilo === 'tutti') ? 'selected' : ''; ?>>Tutti (Inf. + OSS)</option>
+                        <option value="infermieri" <?php echo ($filtro_profilo === 'infermieri') ? 'selected' : ''; ?>>Solo Infermieri</option>
+                        <option value="oss" <?php echo ($filtro_profilo === 'oss') ? 'selected' : ''; ?>>Solo OSS</option>
+                    </select>
 
                     <div class="btn-group btn-group-sm" role="group" aria-label="Switch veloce mesi">
                         <a href="<?php echo htmlspecialchars($urlMesePrec); ?>" class="btn btn-outline-secondary fw-bold" title="Mese Precedente">
@@ -659,7 +708,7 @@ $larghezzaMobileTabellaPx = 112 + ($giorni_nel_mese * 34);
                     <div class="print-header-info">
                         <div>
                             <h4 class="fw-bold mb-1" style="font-size: 10pt;"><?php echo htmlspecialchars($nome_struttura_corrente); ?></h4>
-                            <div style="font-size: 8.5pt;">Reparto: <strong><?php echo htmlspecialchars($nome_reparto_selezionato); ?></strong></div>
+                            <div style="font-size: 8.5pt;">Reparto: <strong><?php echo htmlspecialchars($nome_reparto_selezionato); ?></strong> · Profilo: <strong><?php echo htmlspecialchars($nome_profilo_selezionato); ?></strong></div>
                         </div>
                         <div class="text-end">
                             <div class="fw-bold" style="font-size: 10pt; text-transform: uppercase;"><?php echo "$nomeMeseCorrente $anno_selezionato"; ?></div>
@@ -692,7 +741,7 @@ $larghezzaMobileTabellaPx = 112 + ($giorni_nel_mese * 34);
                             </thead>
                             <tbody>
                                 <?php if (empty($listaCollaboratori)) { ?>
-                                    <tr><td colspan="<?php echo $giorni_nel_mese + 1; ?>" class="text-center py-4 text-muted">Nessun collaboratore trovato per questo reparto.</td></tr>
+                                    <tr><td colspan="<?php echo $giorni_nel_mese + 1; ?>" class="text-center py-4 text-muted">Nessun collaboratore trovato per i filtri selezionati.</td></tr>
                                 <?php } else {
                                     $squadraCorrente = null;
                                     $separatoreMattinieriStampato = false;
@@ -817,7 +866,7 @@ $larghezzaMobileTabellaPx = 112 + ($giorni_nel_mese * 34);
                     <div class="print-header-info">
                         <div>
                             <h4 class="fw-bold mb-1" style="font-size: 11.5pt;"><?php echo htmlspecialchars($nome_struttura_corrente); ?></h4>
-                            <div style="font-size: 9.5pt;">Reparto: <strong><?php echo htmlspecialchars($nome_reparto_selezionato); ?></strong> — <em>e Traumatologia</em></div>
+                            <div style="font-size: 9.5pt;">Reparto: <strong><?php echo htmlspecialchars($nome_reparto_selezionato); ?></strong> — <em>e Traumatologia</em> (<?php echo htmlspecialchars($nome_profilo_selezionato); ?>)</div>
                         </div>
                         <div class="text-end">
                             <div class="fw-bold" style="font-size: 11.5pt; text-transform: uppercase;"><?php echo "$nomeMeseCorrente $anno_selezionato"; ?></div>
