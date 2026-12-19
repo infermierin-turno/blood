@@ -50,6 +50,19 @@ if (!function_exists('supabase_ct_request')) {
     }
 }
 
+if (!function_exists('normalizza_ruolo')) {
+    function normalizza_ruolo($str) {
+        $str = strtolower(trim((string)$str));
+        if (in_array($str, ['cpsi', 'infermiere', 'infermiera', 'inf', 'cps_infermiere'], true)) {
+            return 'INFERMIERE';
+        }
+        if (in_array($str, ['oss', 'o.s.s.', 'operatore socio sanitario', 'operatore_socio_sanitario'], true)) {
+            return 'OSS';
+        }
+        return strtoupper($str);
+    }
+}
+
 date_default_timezone_set('Europe/Rome');
 
 $utente_id = $_SESSION['utente_id'] ?? $_SESSION['utente']['id'] ?? null;
@@ -60,10 +73,10 @@ $ruolo_raw = trim($_SESSION['ruolo'] ?? $_SESSION['utente']['ruolo'] ?? '');
 $ruolo_lower = strtolower(str_replace([' ', '-'], '_', $ruolo_raw));
 
 $is_super_admin = $_SESSION['is_super_admin'] ?? $_SESSION['utente']['is_super_admin'] ?? false;
-if (!$is_super_admin && in_array($ruolo_lower, ['super_admin', 'admin', 'superadmin'])) {
+if (!$is_super_admin && in_array($ruolo_lower, ['super_admin', 'admin', 'superadmin'], true)) {
     $is_super_admin = true;
 }
-$is_capo_personale = in_array($ruolo_lower, ['capo_personale', 'capopersonale']);
+$is_capo_personale = in_array($ruolo_lower, ['capo_personale', 'capopersonale'], true);
 $is_coordinatore = ($ruolo_lower === 'coordinatore');
 
 if (empty($utente_id)) {
@@ -86,6 +99,82 @@ $org_selezionata = (isset($_GET['organizzazione_id']) && preg_match('/^[0-9a-fA-
 $reparto_selezionato = (isset($_GET['reparto_id']) && preg_match('/^[0-9a-fA-F-]{36}$/', $_GET['reparto_id']))
     ? $_GET['reparto_id']
     : (string)$reparto_id_utente;
+
+$mese = (isset($_GET['mese']) && preg_match('/^\d{4}-\d{2}$/', $_GET['mese']))
+    ? $_GET['mese']
+    : date('Y-m');
+
+$queryBase = [
+    'organizzazione_id' => $org_selezionata,
+    'reparto_id' => $reparto_selezionato,
+];
+$buildUrl = static function (array $extra) use ($queryBase): string {
+    $merged = array_filter(array_merge($queryBase, $extra), static fn($v) => $v !== null && $v !== '');
+    return '?' . http_build_query($merged);
+};
+
+$messaggio = '';
+$tipo_alert = '';
+
+// Proposta di cambio turno dalla modale (stesse regole di cambi_turno.php)
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['azione'] ?? '') === 'proponi_cambio') {
+    $pianificazione_prop_id = trim($_POST['pianificazione_id'] ?? '');
+    $utente_dest_id = trim($_POST['utente_destinatario_id'] ?? '');
+    $note_proposta = trim($_POST['note'] ?? '');
+
+    if ($pianificazione_prop_id !== '' && $utente_dest_id !== '') {
+        $resTurnoProp = supabase_ct_request("pianificazione?id=eq." . urlencode($pianificazione_prop_id) . "&utente_id=eq." . urlencode((string)$utente_id) . "&select=*");
+        if (!empty($resTurnoProp)) {
+            $turnoProp = $resTurnoProp[0];
+            $dataTurnoInizio = substr((string)$turnoProp['data_inizio'], 0, 10);
+
+            $conflittoAssenzaDestinatario = false;
+            $dettaglioAssenzaDest = '';
+
+            $resAssenzeDest = supabase_ct_request("assenze?utente_id=eq." . urlencode($utente_dest_id) . "&stato=eq.approvato&select=*");
+            if (is_array($resAssenzeDest)) {
+                foreach ($resAssenzeDest as $ass) {
+                    $dInizio = substr((string)($ass['data_inizio'] ?? ''), 0, 10);
+                    $dFine = substr((string)($ass['data_fine'] ?? ''), 0, 10);
+                    if ($dInizio !== '' && $dFine !== '' && $dataTurnoInizio >= $dInizio && $dataTurnoInizio <= $dFine) {
+                        $conflittoAssenzaDestinatario = true;
+                        $tipoAss = $ass['tipo_assenza'] ?? $ass['tipo'] ?? 'assenza';
+                        $dettaglioAssenzaDest = ucfirst((string)$tipoAss) . " (dal " . date('d/m/Y', strtotime($dInizio)) . " al " . date('d/m/Y', strtotime($dFine)) . ")";
+                        break;
+                    }
+                }
+            }
+
+            if ($conflittoAssenzaDestinatario) {
+                $messaggio = "Impossibile inviare la proposta: nel giorno del turno ($dataTurnoInizio) il collega ha già un'assenza approvata: $dettaglioAssenzaDest.";
+                $tipo_alert = "danger";
+            } else {
+                $datiCambio = [
+                    'organizzazione_id' => $turnoProp['organizzazione_id'] ?? $org_id_utente,
+                    'reparto_id' => $turnoProp['reparto_id'] ?? $reparto_id_utente,
+                    'utente_proponente_id' => $utente_id,
+                    'pianificazione_proponente_id' => $pianificazione_prop_id,
+                    'utente_destinatario_id' => $utente_dest_id,
+                    'stato' => 'in_attesa_collega',
+                    'note' => $note_proposta !== '' ? $note_proposta : 'Proposta di cambio turno da calendario personale'
+                ];
+                $respIns = supabase_ct_request("cambi_turno", 'POST', $datiCambio);
+                if ($respIns !== false) {
+                    header("Location: calendario_personale.php" . $buildUrl(['mese' => $mese, 'msg' => 'cambio_inviato']));
+                    exit;
+                }
+                $messaggio = "Errore durante l'inserimento nella tabella cambi_turno su Supabase.";
+                $tipo_alert = "danger";
+            }
+        } else {
+            $messaggio = "Turno non trovato o non appartenente al tuo utente.";
+            $tipo_alert = "danger";
+        }
+    } else {
+        $messaggio = "Seleziona un collega destinatario per proporre il cambio.";
+        $tipo_alert = "danger";
+    }
+}
 
 // Lookup organizzazioni (nome_struttura)
 $mappaOrganizzazioni = [];
@@ -120,7 +209,7 @@ if (is_array($resRep)) {
     }
 }
 
-// Lookup tipologie_turno (per id e per codice_breve/nome_turno)
+// Lookup tipologie_turno
 $tipologieById = [];
 $tipologieByCode = [];
 $resTip = supabase_ct_request("tipologie_turno?select=id,organizzazione_id,reparto_id,nome_turno,codice_breve,orario_inizio,orario_fine,colore");
@@ -141,9 +230,20 @@ if (is_array($resTip)) {
     }
 }
 
-$mese = (isset($_GET['mese']) && preg_match('/^\d{4}-\d{2}$/', $_GET['mese']))
-    ? $_GET['mese']
-    : date('Y-m');
+// Colleghi compatibili per ruolo nello stesso reparto
+$rawRuoloUtente = $utente_corrente_info['ruolo'] ?? $ruolo_raw;
+$mioRuoloNorm = normalizza_ruolo($rawRuoloUtente);
+$colleghiCompatibili = [];
+if (!empty($reparto_id_utente)) {
+    $resColl = supabase_ct_request("staging_utenti?reparto_id=eq." . urlencode((string)$reparto_id_utente) . "&id=neq." . urlencode((string)$utente_id) . "&select=id,nome,ruolo,squadra&order=nome.asc");
+    if (is_array($resColl)) {
+        foreach ($resColl as $col) {
+            if ($mioRuoloNorm !== '' && normalizza_ruolo($col['ruolo'] ?? '') === $mioRuoloNorm) {
+                $colleghiCompatibili[] = $col;
+            }
+        }
+    }
+}
 
 $inizioMese = $mese . '-01';
 $fineMese = date('Y-m-t', strtotime($inizioMese));
@@ -167,7 +267,6 @@ function protur_parse_dt($raw) {
 function protur_risolvi_tipologia(array $row, array $byId, array $byCode): array {
     $tipoRaw = trim((string)($row['tipo_evento'] ?? ''));
     $tipoUpper = strtoupper($tipoRaw);
-
     if ($tipoRaw !== '' && isset($byId[$tipoRaw])) {
         return $byId[$tipoRaw];
     }
@@ -204,18 +303,12 @@ if (isset($_GET['format']) && $_GET['format'] === 'ics') {
     $tzRome = new DateTimeZone('Europe/Rome');
     $rangeStart = (new DateTimeImmutable('-7 days 00:00:00', $tzRome))->format(DateTimeInterface::ATOM);
     $rangeEnd = (new DateTimeImmutable('+120 days 23:59:59', $tzRome))->format(DateTimeInterface::ATOM);
-
     $rowsIcs = protur_fetch_pianificazione_utente($utente_id, $rangeStart, $rangeEnd, $org_selezionata, $reparto_selezionato);
 
     header('Content-Type: text/calendar; charset=utf-8');
     header('Content-Disposition: inline; filename="protur_turno_' . preg_replace('/[^a-zA-Z0-9_-]/', '', (string)$utente_id) . '.ics"');
 
-    echo "BEGIN:VCALENDAR\r\n";
-    echo "VERSION:2.0\r\n";
-    echo "PRODID:-//PRO-TUR//Turno Personale//IT\r\n";
-    echo "CALSCALE:GREGORIAN\r\n";
-    echo "METHOD:PUBLISH\r\n";
-
+    echo "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//PRO-TUR//Turno Personale//IT\r\nCALSCALE:GREGORIAN\r\nMETHOD:PUBLISH\r\n";
     foreach ($rowsIcs as $row) {
         $dtS = protur_parse_dt($row['data_inizio'] ?? '');
         if (!$dtS instanceof DateTimeImmutable) {
@@ -223,37 +316,19 @@ if (isset($_GET['format']) && $_GET['format'] === 'ics') {
         }
         $dtE = protur_parse_dt($row['data_fine'] ?? '');
         $tip = protur_risolvi_tipologia($row, $tipologieById, $tipologieByCode);
-        $cod = trim((string)($tip['codice_breve'] ?? 'TURNO'));
-        $nomeT = trim((string)($tip['nome_turno'] ?? ''));
-
         if (!$dtE instanceof DateTimeImmutable || $dtE <= $dtS) {
-            if (!empty($tip['orario_inizio']) && !empty($tip['orario_fine'])) {
-                $iniH = substr((string)$tip['orario_inizio'], 0, 5);
-                $finH = substr((string)$tip['orario_fine'], 0, 5);
-                $dtS = DateTimeImmutable::createFromFormat('Y-m-d H:i', $dtS->format('Y-m-d') . ' ' . $iniH, $tzRome) ?: $dtS;
-                $dtE = DateTimeImmutable::createFromFormat('Y-m-d H:i', $dtS->format('Y-m-d') . ' ' . $finH, $tzRome) ?: $dtS->modify('+6 hours');
-                if ($dtE <= $dtS) {
-                    $dtE = $dtE->modify('+1 day');
-                }
-            } else {
-                $dtE = $dtS->modify('+6 hours');
-            }
+            $dtE = $dtS->modify('+6 hours');
         }
-
         $repRow = (string)($row['reparto_id'] ?? '');
         $nomeRepEv = $repRow !== '' ? ($mappaReparti[$repRow] ?? '') : '';
-        $summary = ($nomeT !== '' ? $nomeT : $cod) . ($nomeRepEv !== '' ? ' - ' . $nomeRepEv : '');
+        $summary = ($tip['nome_turno'] ?? $tip['codice_breve'] ?? 'Turno') . ($nomeRepEv !== '' ? ' - ' . $nomeRepEv : '');
         $uid = md5((string)($row['id'] ?? ($utente_id . $dtS->format('c')))) . '@protur.it';
 
-        echo "BEGIN:VEVENT\r\n";
-        echo "UID:" . $uid . "\r\n";
-        echo "DTSTAMP:" . gmdate('Ymd\THis\Z') . "\r\n";
+        echo "BEGIN:VEVENT\r\nUID:{$uid}\r\nDTSTAMP:" . gmdate('Ymd\THis\Z') . "\r\n";
         echo "DTSTART;TZID=Europe/Rome:" . $dtS->format('Ymd\THis') . "\r\n";
         echo "DTEND;TZID=Europe/Rome:" . $dtE->format('Ymd\THis') . "\r\n";
-        echo "SUMMARY:" . addcslashes($summary, ",;\\") . "\r\n";
-        echo "END:VEVENT\r\n";
+        echo "SUMMARY:" . addcslashes($summary, ",;\\") . "\r\nEND:VEVENT\r\n";
     }
-
     echo "END:VCALENDAR\r\n";
     exit;
 }
@@ -288,23 +363,9 @@ foreach ($rowsMese as $row) {
 
 $nomeOperatore = (string)($utente_corrente_info['nome'] ?? ($_SESSION['utente']['nome'] ?? $utente_id));
 $ruoloOperatore = (string)($utente_corrente_info['ruolo'] ?? $ruolo_raw);
-
-$nomeStrutturaHeader = $org_selezionata !== ''
-    ? ($mappaOrganizzazioni[$org_selezionata] ?? 'Struttura non censita')
-    : 'Non assegnata';
-
-$nomeRepartoHeader = $reparto_selezionato !== ''
-    ? ($mappaReparti[$reparto_selezionato] ?? 'Reparto non censito')
-    : 'Non assegnato';
-
-$queryBase = [
-    'organizzazione_id' => $org_selezionata,
-    'reparto_id' => $reparto_selezionato,
-];
-$buildUrl = static function (array $extra) use ($queryBase): string {
-    $merged = array_filter(array_merge($queryBase, $extra), static fn($v) => $v !== null && $v !== '');
-    return '?' . http_build_query($merged);
-};
+$nomeStrutturaHeader = $org_selezionata !== '' ? ($mappaOrganizzazioni[$org_selezionata] ?? 'Struttura non censita') : 'Non assegnata';
+$nomeRepartoHeader = $reparto_selezionato !== '' ? ($mappaReparti[$reparto_selezionato] ?? 'Reparto non censito') : 'Non assegnato';
+$puoProporreCambio = (!$is_coordinatore && !$is_super_admin && !$is_capo_personale);
 ?>
 <!DOCTYPE html>
 <html lang="it">
@@ -345,6 +406,19 @@ $buildUrl = static function (array $extra) use ($queryBase): string {
 </nav>
 
 <div class="container-fluid px-4">
+    <?php if (isset($_GET['msg']) && $_GET['msg'] === 'cambio_inviato'): ?>
+        <div class="alert alert-success py-2 small shadow-sm">Proposta di cambio turno inviata con successo al collega.</div>
+    <?php endif; ?>
+    <?php if ($messaggio !== ''): ?>
+        <div class="alert alert-<?php echo htmlspecialchars($tipo_alert); ?> py-2 small shadow-sm"><?php echo htmlspecialchars($messaggio); ?></div>
+    <?php endif; ?>
+    <?php if ($filtroApplicatoConEsitoVuoto): ?>
+        <div class="alert alert-info py-2 small shadow-sm">
+            Nessun turno trovato nel mese con i filtri attuali, ma risultano turni su altro reparto/struttura.
+            <a class="alert-link ms-1" href="?mese=<?php echo urlencode($mese); ?>">Mostra tutti</a>
+        </div>
+    <?php endif; ?>
+
     <div class="card p-3 mb-4">
         <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
             <div>
@@ -364,13 +438,6 @@ $buildUrl = static function (array $extra) use ($queryBase): string {
             </div>
         </div>
     </div>
-
-    <?php if ($filtroApplicatoConEsitoVuoto): ?>
-        <div class="alert alert-info py-2 small shadow-sm" role="alert">
-            Nessun turno trovato nel mese con i filtri struttura/reparto correnti, ma risultano turni assegnati al tuo utente su altro reparto o senza filtro.
-            <a class="alert-link ms-1" href="?mese=<?php echo urlencode($mese); ?>">Mostra tutti i miei turni del mese</a>
-        </div>
-    <?php endif; ?>
 
     <div class="card p-3">
         <div class="cal-grid mb-2">
@@ -399,42 +466,38 @@ $buildUrl = static function (array $extra) use ($queryBase): string {
                             /** @var ?DateTimeImmutable $dtE */
                             $dtE = $ev['_dt_end'];
                             $tip = $ev['_tipologia'];
-
                             $codiceBreve = trim((string)($tip['codice_breve'] ?? ''));
                             $nomeTurno = trim((string)($tip['nome_turno'] ?? ''));
                             $colore = trim((string)($tip['colore'] ?? '#64748b'));
                             if (!preg_match('/^#[0-9a-fA-F]{6}$/', $colore)) {
                                 $colore = '#64748b';
                             }
-
                             $orarioTipIni = !empty($tip['orario_inizio']) ? substr((string)$tip['orario_inizio'], 0, 5) : '';
                             $orarioTipFin = !empty($tip['orario_fine']) ? substr((string)$tip['orario_fine'], 0, 5) : '';
-                            if ($orarioTipIni !== '' && $orarioTipFin !== '') {
-                                $orarioStr = $orarioTipIni . ' - ' . $orarioTipFin;
-                            } else {
-                                $orarioStr = $dtS->format('H:i') . ($dtE instanceof DateTimeImmutable ? ' - ' . $dtE->format('H:i') : '');
-                            }
-
-                            $stato = (string)($ev['stato'] ?? '');
-                            $note = (string)($ev['note'] ?? '');
+                            $orarioStr = ($orarioTipIni !== '' && $orarioTipFin !== '')
+                                ? $orarioTipIni . ' - ' . $orarioTipFin
+                                : $dtS->format('H:i') . ($dtE instanceof DateTimeImmutable ? ' - ' . $dtE->format('H:i') : '');
                             $orgRow = (string)($ev['organizzazione_id'] ?? '');
                             $repRow = (string)($ev['reparto_id'] ?? '');
                             $orgLabel = $orgRow !== '' ? ($mappaOrganizzazioni[$orgRow] ?? 'Struttura non censita') : '-';
                             $repLabel = $repRow !== '' ? ($mappaReparti[$repRow] ?? 'Reparto non censito') : '-';
                             $labelChip = $codiceBreve !== '' ? $codiceBreve : ($nomeTurno !== '' ? $nomeTurno : 'TURNO');
+                            $scambiabile = $puoProporreCambio && !in_array(strtoupper($codiceBreve), ['R', 'RP', 'F', 'MAL', '104', 'PE'], true);
                         ?>
                         <div class="turno-chip"
                              style="background-color: <?php echo htmlspecialchars($colore); ?>;"
                              data-bs-toggle="modal"
                              data-bs-target="#dettaglioTurnoModal"
+                             data-pianificazione-id="<?php echo htmlspecialchars((string)$ev['id']); ?>"
+                             data-scambiabile="<?php echo $scambiabile ? '1' : '0'; ?>"
                              data-data="<?php echo htmlspecialchars($dtS->format('Y-m-d')); ?>"
                              data-titolo="<?php echo htmlspecialchars($nomeTurno !== '' ? $nomeTurno : $labelChip); ?>"
                              data-codice="<?php echo htmlspecialchars($labelChip); ?>"
                              data-orario="<?php echo htmlspecialchars($orarioStr); ?>"
-                             data-stato="<?php echo htmlspecialchars($stato); ?>"
+                             data-stato="<?php echo htmlspecialchars((string)($ev['stato'] ?? '')); ?>"
                              data-org="<?php echo htmlspecialchars($orgLabel); ?>"
                              data-reparto="<?php echo htmlspecialchars($repLabel); ?>"
-                             data-note="<?php echo htmlspecialchars($note); ?>">
+                             data-note="<?php echo htmlspecialchars((string)($ev['note'] ?? '')); ?>">
                             <?php echo htmlspecialchars($labelChip); ?>
                         </div>
                     <?php endforeach; ?>
@@ -458,7 +521,37 @@ $buildUrl = static function (array $extra) use ($queryBase): string {
                 <p class="mb-1"><strong>Stato:</strong> <span id="mStato"></span></p>
                 <p class="mb-1"><strong>Struttura:</strong> <span id="mOrg"></span></p>
                 <p class="mb-1"><strong>Reparto:</strong> <span id="mReparto"></span></p>
-                <p class="mb-0"><strong>Note:</strong> <span id="mNote"></span></p>
+                <p class="mb-3"><strong>Note:</strong> <span id="mNote"></span></p>
+
+                <hr>
+                <div id="boxCambioTurno" class="d-none">
+                    <h6 class="fw-bold mb-2"><i class="bi bi-arrow-left-right"></i> Proponi cambio turno</h6>
+                    <form method="POST" action="<?php echo htmlspecialchars($buildUrl(['mese' => $mese])); ?>">
+                        <input type="hidden" name="azione" value="proponi_cambio">
+                        <input type="hidden" name="pianificazione_id" id="cambioPianificazioneId" value="">
+                        <div class="mb-2">
+                            <label for="utente_destinatario_id" class="form-label small fw-bold">Collega di pari ruolo (<?php echo htmlspecialchars($mioRuoloNorm); ?>)</label>
+                            <select class="form-select form-select-sm" id="utente_destinatario_id" name="utente_destinatario_id" required>
+                                <option value="">-- Seleziona collega --</option>
+                                <?php foreach ($colleghiCompatibili as $c): ?>
+                                    <option value="<?php echo htmlspecialchars((string)$c['id']); ?>">
+                                        <?php echo htmlspecialchars((string)$c['nome']); ?> (<?php echo htmlspecialchars(normalizza_ruolo($c['ruolo'] ?? '')); ?>)
+                                    </option>
+                                <?php endforeach; ?>
+                            </select>
+                        </div>
+                        <div class="mb-2">
+                            <label for="note_cambio" class="form-label small fw-bold">Motivazione / Note</label>
+                            <input type="text" class="form-control form-control-sm" id="note_cambio" name="note" placeholder="Es. Motivi personali">
+                        </div>
+                        <button type="submit" class="btn btn-sm btn-primary w-100 fw-bold">
+                            <i class="bi bi-send"></i> Invia proposta di cambio
+                        </button>
+                    </form>
+                </div>
+                <div id="boxCambioNonDisponibile" class="small text-muted d-none">
+                    Cambio non disponibile per questo turno o per il tuo ruolo.
+                </div>
             </div>
         </div>
     </div>
@@ -479,6 +572,19 @@ modalEl.addEventListener('show.bs.modal', (event) => {
     document.getElementById('mOrg').textContent = target.dataset.org || '-';
     document.getElementById('mReparto').textContent = target.dataset.reparto || '-';
     document.getElementById('mNote').textContent = target.dataset.note || '-';
+
+    const scambiabile = target.dataset.scambiabile === '1';
+    const boxForm = document.getElementById('boxCambioTurno');
+    const boxMsg = document.getElementById('boxCambioNonDisponibile');
+    document.getElementById('cambioPianificazioneId').value = target.dataset.pianificazioneId || '';
+
+    if (scambiabile) {
+        boxForm.classList.remove('d-none');
+        boxMsg.classList.add('d-none');
+    } else {
+        boxForm.classList.add('d-none');
+        boxMsg.classList.remove('d-none');
+    }
 });
 </script>
 </body>
