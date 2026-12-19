@@ -255,6 +255,70 @@ $urlCalendarioPersonale = 'calendario_personale.php' . ($queryCalendarioPersonal
                     </div>
                 </div>
             <?php else: ?>
+                <!-- 1) Il Mio Turno -->
+                <div class="col-md-4">
+                    <div class="card h-100 border-start border-primary border-4">
+                        <div class="card-body d-flex flex-column justify-content-between p-4">
+                            <div>
+                                <div class="d-flex justify-content-between align-items-center mb-3">
+                                    <div class="text-primary fs-3"><i class="bi bi-calendar2-check"></i></div>
+                                    <span class="badge bg-primary-subtle text-primary border px-2 py-1 fw-bold">Personale</span>
+                                </div>
+                                <h5 class="card-title fw-bold">Il Mio Turno</h5>
+                                <p class="card-text text-muted small">Apri il tuo calendario personale in stile agenda, esporta in .ICS e proponi cambi turno.</p>
+                            </div>
+                            <a href="<?php echo htmlspecialchars($urlCalendarioPersonale); ?>" class="btn btn-outline-primary btn-sm mt-3 fw-bold d-flex justify-content-between align-items-center">
+                                <span>Apri Il Mio Turno</span>
+                                <i class="bi bi-arrow-right"></i>
+                            </a>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 2) Planner Mensile -->
+                <div class="col-md-4">
+                    <div class="card h-100 border-start border-secondary border-4">
+                        <div class="card-body d-flex flex-column justify-content-between p-4">
+                            <div>
+                                <div class="text-secondary mb-3 fs-3"><i class="bi bi-table"></i></div>
+                                <h5 class="card-title fw-bold">Planner Mensile</h5>
+                                <p class="card-text text-muted small">Visualizza il tabellone mensile dei turni di reparto e lo storico delle attività.</p>
+                            </div>
+                            <a href="planner.php" class="btn btn-outline-secondary btn-sm mt-3 fw-bold d-flex justify-content-between align-items-center">
+                                <span>Apri Planner Mensile</span>
+                                <i class="bi bi-arrow-right"></i>
+                            </a>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 3) Ferie e Assenze -->
+                <div class="col-md-4">
+                    <div class="card h-100 border-start border-info border-4">
+                        <div class="card-body d-flex flex-column justify-content-between p-4">
+                            <div>
+                                <div class="d-flex justify-content-between align-items-center mb-3">
+                                    <div class="text-info fs-3"><i class="bi bi-calendar-check-fill"></i></div>
+                                    <?php if ($è_admin_o_coordinatore && $conteggio_da_approvare > 0): ?>
+                                        <span class="badge bg-danger rounded-pill px-2 py-1" title="Richieste in attesa di approvazione">
+                                            <i class="bi bi-bell-fill"></i> <?php echo $conteggio_da_approvare; ?> da approvare
+                                        </span>
+                                    <?php endif; ?>
+                                </div>
+                                <h5 class="card-title fw-bold">Ferie e Assenze</h5>
+                                <p class="card-text text-muted small">Inoltra nuove richieste di ferie, permessi o malattia e monitora lo stato delle autorizzazioni.</p>
+                            </div>
+                            <a href="ferie.php" class="btn btn-outline-info btn-sm mt-3 fw-bold text-dark d-flex justify-content-between align-items-center">
+                                <span>Gestisci Ferie</span>
+                                <?php if ($è_admin_o_coordinatore && $conteggio_da_approvare > 0): ?>
+                                    <span class="badge bg-danger"><?php echo $conteggio_da_approvare; ?></span>
+                                <?php endif; ?>
+                                <i class="bi bi-arrow-right"></i>
+                            </a>
+                        </div>
+                    </div>
+                </div>
+
                 <!-- Badge / Sezione Dashboard Ricoveri -->
                 <div class="col-md-4">
                     <div class="card h-100 border-start border-primary border-4">
@@ -390,33 +454,6 @@ $urlCalendarioPersonale = 'calendario_personale.php' . ($queryCalendarioPersonal
                     </div>
                 <?php endif; ?>
 
-                <!-- Sezione Ferie e Assenze: visibile a TUTTI (sia collaboratori che coordinatori/admin) -->
-                <div class="col-md-4">
-                    <div class="card h-100 border-start border-info border-4">
-                        <div class="card-body d-flex flex-column justify-content-between p-4">
-                            <div>
-                                <div class="d-flex justify-content-between align-items-center mb-3">
-                                    <div class="text-info fs-3"><i class="bi bi-calendar-check-fill"></i></div>
-                                    <?php if ($è_admin_o_coordinatore && $conteggio_da_approvare > 0): ?>
-                                        <span class="badge bg-danger rounded-pill px-2 py-1" title="Richieste in attesa di approvazione">
-                                            <i class="bi bi-bell-fill"></i> <?php echo $conteggio_da_approvare; ?> da approvare
-                                        </span>
-                                    <?php endif; ?>
-                                </div>
-                                <h5 class="card-title fw-bold">Ferie e Assenze</h5>
-                                <p class="card-text text-muted small">Inoltra nuove richieste di ferie, permessi o malattia e monitora lo stato delle autorizzazioni.</p>
-                            </div>
-                            <a href="ferie.php" class="btn btn-outline-info btn-sm mt-3 fw-bold text-dark d-flex justify-content-between align-items-center">
-                                <span>Gestisci Ferie</span>
-                                <?php if ($è_admin_o_coordinatore && $conteggio_da_approvare > 0): ?>
-                                    <span class="badge bg-danger"><?php echo $conteggio_da_approvare; ?></span>
-                                <?php endif; ?>
-                                <i class="bi bi-arrow-right"></i>
-                            </a>
-                        </div>
-                    </div>
-                </div>
-
                 <!-- NUOVA SEZIONE: CAMBI TURNO CON BADGE SPERIMENTALE -->
                 <div class="col-md-4">
                     <div class="card h-100 border-start border-purple border-4" style="border-left-color: #6f42c1 !important;">
@@ -437,43 +474,6 @@ $urlCalendarioPersonale = 'calendario_personale.php' . ($queryCalendarioPersonal
                                     Accedi a Cambi Turno <i class="bi bi-arrow-right"></i>
                                 </button>
                             </div>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Badge Il Mio Turno -> calendario_personale.php -->
-                <div class="col-md-4">
-                    <div class="card h-100 border-start border-primary border-4">
-                        <div class="card-body d-flex flex-column justify-content-between p-4">
-                            <div>
-                                <div class="d-flex justify-content-between align-items-center mb-3">
-                                    <div class="text-primary fs-3"><i class="bi bi-calendar2-check"></i></div>
-                                    <span class="badge bg-primary-subtle text-primary border px-2 py-1 fw-bold">Personale</span>
-                                </div>
-                                <h5 class="card-title fw-bold">Il Mio Turno</h5>
-                                <p class="card-text text-muted small">Apri il tuo calendario personale in stile agenda, esporta in .ICS e proponi cambi turno.</p>
-                            </div>
-                            <a href="<?php echo htmlspecialchars($urlCalendarioPersonale); ?>" class="btn btn-outline-primary btn-sm mt-3 fw-bold d-flex justify-content-between align-items-center">
-                                <span>Apri Il Mio Turno</span>
-                                <i class="bi bi-arrow-right"></i>
-                            </a>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Sezione Planner Mensile (ex I Miei Turni) -> planner.php -->
-                <div class="col-md-4">
-                    <div class="card h-100 border-start border-secondary border-4">
-                        <div class="card-body d-flex flex-column justify-content-between p-4">
-                            <div>
-                                <div class="text-secondary mb-3 fs-3"><i class="bi bi-table"></i></div>
-                                <h5 class="card-title fw-bold">Planner Mensile</h5>
-                                <p class="card-text text-muted small">Visualizza il tabellone mensile dei turni di reparto e lo storico delle attività.</p>
-                            </div>
-                            <a href="planner.php" class="btn btn-outline-secondary btn-sm mt-3 fw-bold d-flex justify-content-between align-items-center">
-                                <span>Apri Planner Mensile</span>
-                                <i class="bi bi-arrow-right"></i>
-                            </a>
                         </div>
                     </div>
                 </div>
