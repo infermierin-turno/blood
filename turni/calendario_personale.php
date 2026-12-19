@@ -1,67 +1,100 @@
-<?php session_start(); if (!isset($_SESSION['utente'])) { header("Location: index.php"); exit; } ?>
 <?php
-$configCandidates = [
-    __DIR__ . '/config.php',
-    __DIR__ . '/../config.php',
-    __DIR__ . '/../../config.php',
-];
-foreach ($configCandidates as $cfgPath) {
-    if (is_file($cfgPath)) {
-        require_once $cfgPath;
-        break;
+session_start();
+if (!isset($_SESSION['utente'])) {
+    header("Location: index.php");
+    exit;
+}
+require_once 'config.php';
+
+if (!function_exists('supabase_ct_request')) {
+    function supabase_ct_request($endpoint, $method = 'GET', $data = null) {
+        $url = SUPABASE_URL . '/rest/v1/' . $endpoint;
+        $ch = curl_init($url);
+
+        $headers = [
+            'apikey: ' . SUPABASE_KEY,
+            'Authorization: Bearer ' . SUPABASE_KEY,
+            'Content-Type: application/json',
+            'Accept-Profile: public',
+            'Content-Profile: public'
+        ];
+
+        if ($method === 'POST') {
+            curl_setopt($ch, CURLOPT_POST, true);
+            if ($data) {
+                curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($data));
+            }
+            $headers[] = 'Prefer: return=representation';
+        } elseif ($method === 'PATCH') {
+            curl_setopt($ch, CURLOPT_CUSTOMREQUEST, 'PATCH');
+            if ($data) {
+                curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($data));
+            }
+            $headers[] = 'Prefer: return=representation';
+        } elseif ($method === 'DELETE') {
+            curl_setopt($ch, CURLOPT_CUSTOMREQUEST, 'DELETE');
+        }
+
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
+
+        $response = curl_exec($ch);
+        $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+
+        if ($httpCode >= 200 && $httpCode < 300) {
+            return json_decode($response, true);
+        }
+        return $method === 'GET' ? [] : false;
     }
 }
 
 date_default_timezone_set('Europe/Rome');
 
-$utenteSession = $_SESSION['utente'];
-$utenteId = '';
-$utenteNome = '';
-$sessionOrgId = '';
-$sessionRepartoId = '';
+$utente_id = $_SESSION['utente_id'] ?? $_SESSION['utente']['id'] ?? null;
+$org_id_utente = $_SESSION['organizzazione_id'] ?? $_SESSION['utente']['organizzazione_id'] ?? null;
+$reparto_id_utente = $_SESSION['reparto_id'] ?? $_SESSION['utente']['reparto_id'] ?? null;
 
-if (is_array($utenteSession)) {
-    $utenteId = trim((string)($utenteSession['id'] ?? $utenteSession['utente_id'] ?? ''));
-    $utenteNome = trim((string)($utenteSession['nome_completo'] ?? $utenteSession['nome'] ?? $utenteSession['email'] ?? $utenteId));
-    $sessionOrgId = trim((string)($utenteSession['organizzazione_id'] ?? $utenteSession['struttura_id'] ?? ''));
-    $sessionRepartoId = trim((string)($utenteSession['reparto_id'] ?? ''));
-} else {
-    $utenteId = trim((string)$utenteSession);
-    $utenteNome = $utenteId;
+$ruolo_raw = trim($_SESSION['ruolo'] ?? $_SESSION['utente']['ruolo'] ?? '');
+$ruolo_lower = strtolower(str_replace([' ', '-'], '_', $ruolo_raw));
+
+$is_super_admin = $_SESSION['is_super_admin'] ?? $_SESSION['utente']['is_super_admin'] ?? false;
+if (!$is_super_admin && in_array($ruolo_lower, ['super_admin', 'admin', 'superadmin'])) {
+    $is_super_admin = true;
+}
+$is_capo_personale = in_array($ruolo_lower, ['capo_personale', 'capopersonale']);
+$is_coordinatore = ($ruolo_lower === 'coordinatore');
+
+if (empty($utente_id)) {
+    header("Location: index.php");
+    exit;
 }
 
-$organizzazioneId = isset($_GET['organizzazione_id']) && preg_match('/^[0-9a-fA-F-]{36}$/', $_GET['organizzazione_id'])
+$utente_corrente_info = [];
+$resUCorr = supabase_ct_request("staging_utenti?id=eq." . urlencode((string)$utente_id) . "&select=id,organizzazione_id,reparto_id,ruolo,squadra,nome");
+if (!empty($resUCorr) && is_array($resUCorr)) {
+    $org_id_utente = $resUCorr[0]['organizzazione_id'] ?? $org_id_utente;
+    $reparto_id_utente = $resUCorr[0]['reparto_id'] ?? $reparto_id_utente;
+    $utente_corrente_info = $resUCorr[0];
+}
+
+// Recupero elenco reparti per filtro (coerente con pianificazione)
+$reparti_lista = [];
+$resRep = supabase_ct_request("reparti?select=id,nome,organizzazione_id&order=nome.asc");
+if (is_array($resRep)) {
+    $reparti_lista = $resRep;
+}
+
+$org_selezionata = (isset($_GET['organizzazione_id']) && preg_match('/^[0-9a-fA-F-]{36}$/', $_GET['organizzazione_id']))
     ? $_GET['organizzazione_id']
-    : $sessionOrgId;
+    : (string)$org_id_utente;
 
-$repartoId = isset($_GET['reparto_id']) && preg_match('/^[0-9a-fA-F-]{36}$/', $_GET['reparto_id'])
+$reparto_selezionato = (isset($_GET['reparto_id']) && preg_match('/^[0-9a-fA-F-]{36}$/', $_GET['reparto_id']))
     ? $_GET['reparto_id']
-    : $sessionRepartoId;
+    : (string)$reparto_id_utente;
 
-$supabaseUrl = '';
-if (defined('SUPABASE_URL') && SUPABASE_URL !== '') {
-    $supabaseUrl = (string)SUPABASE_URL;
-} elseif (isset($supabase_url) && is_string($supabase_url) && $supabase_url !== '') {
-    $supabaseUrl = $supabase_url;
-} else {
-    $supabaseUrl = (string)(getenv('SUPABASE_URL') ?: ($_ENV['SUPABASE_URL'] ?? ''));
-}
-$supabaseUrl = rtrim($supabaseUrl, '/');
-
-$supabaseKey = '';
-if (defined('SUPABASE_ANON_KEY') && SUPABASE_ANON_KEY !== '') {
-    $supabaseKey = (string)SUPABASE_ANON_KEY;
-} elseif (defined('SUPABASE_KEY') && SUPABASE_KEY !== '') {
-    $supabaseKey = (string)SUPABASE_KEY;
-} elseif (isset($supabase_anon_key) && is_string($supabase_anon_key) && $supabase_anon_key !== '') {
-    $supabaseKey = $supabase_anon_key;
-} elseif (isset($supabase_key) && is_string($supabase_key) && $supabase_key !== '') {
-    $supabaseKey = $supabase_key;
-} else {
-    $supabaseKey = (string)(getenv('SUPABASE_ANON_KEY') ?: (getenv('SUPABASE_KEY') ?: ($_ENV['SUPABASE_ANON_KEY'] ?? ($_ENV['SUPABASE_KEY'] ?? ''))));
-}
-
-$mese = isset($_GET['mese']) && preg_match('/^\d{4}-\d{2}$/', $_GET['mese'])
+$mese = (isset($_GET['mese']) && preg_match('/^\d{4}-\d{2}$/', $_GET['mese']))
     ? $_GET['mese']
     : date('Y-m');
 
@@ -73,139 +106,71 @@ $giorniNelMese = (int)date('t', strtotime($inizioMese));
 $mesePrec = date('Y-m', strtotime($inizioMese . ' -1 month'));
 $meseSucc = date('Y-m', strtotime($inizioMese . ' +1 month'));
 
-function protur_fetch_pianificazione(
-    string $url,
-    string $apiKey,
-    string $utenteId,
-    string $startIso,
-    string $endIso,
-    string $orgId = '',
-    string $repartoId = ''
-): array {
-    if ($url === '' || $apiKey === '' || $utenteId === '') {
-        return [
-            'ok' => false,
-            'error' => 'Configurazione Supabase o sessione utente mancante (verifica config.php e $_SESSION[\'utente\']).',
-            'data' => []
-        ];
+function protur_parse_dt($raw) {
+    if (empty($raw)) {
+        return null;
     }
-
-    $params = [
-        'select' => 'id,organizzazione_id,reparto_id,utente_id,data_inizio,data_fine,tipo_evento,stato,note',
-        'utente_id' => 'eq.' . $utenteId,
-        'data_inizio' => 'gte.' . $startIso,
-        'order' => 'data_inizio.asc'
-    ];
-
-    $andFilters = ['data_inizio.lte.' . $endIso];
-    if ($orgId !== '') {
-        $andFilters[] = 'organizzazione_id.eq.' . $orgId;
+    try {
+        return (new DateTimeImmutable((string)$raw))->setTimezone(new DateTimeZone('Europe/Rome'));
+    } catch (Throwable $e) {
+        return null;
     }
-    if ($repartoId !== '') {
-        $andFilters[] = 'reparto_id.eq.' . $repartoId;
-    }
-    $params['and'] = '(' . implode(',', $andFilters) . ')';
-
-    $endpoint = $url . '/rest/v1/pianificazione?' . http_build_query($params, '', '&', PHP_QUERY_RFC3986);
-
-    $ch = curl_init($endpoint);
-    curl_setopt_array($ch, [
-        CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_TIMEOUT => 15,
-        CURLOPT_HTTPHEADER => [
-            'apikey: ' . $apiKey,
-            'Authorization: Bearer ' . $apiKey,
-            'Accept: application/json'
-        ]
-    ]);
-
-    $response = curl_exec($ch);
-    $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
-    $curlErr = curl_error($ch);
-    curl_close($ch);
-
-    if ($response === false || $curlErr !== '') {
-        return ['ok' => false, 'error' => 'Errore cURL verso Supabase: ' . $curlErr, 'data' => []];
-    }
-    if ($httpCode < 200 || $httpCode >= 300) {
-        return ['ok' => false, 'error' => 'Errore HTTP Supabase (' . $httpCode . '): ' . $response, 'data' => []];
-    }
-
-    $decoded = json_decode($response, true);
-    if (!is_array($decoded)) {
-        return ['ok' => false, 'error' => 'Risposta JSON non valida da Supabase.', 'data' => []];
-    }
-
-    return ['ok' => true, 'error' => null, 'data' => $decoded];
 }
 
-function protur_parse_event_times(array $row): array {
-    $tz = new DateTimeZone('Europe/Rome');
-    $inizioRaw = (string)($row['data_inizio'] ?? '');
-    $fineRaw = (string)($row['data_fine'] ?? '');
+function protur_fetch_pianificazione_utente($utenteId, $startIso, $endIso, $orgId = '', $repartoId = '') {
+    $query = "pianificazione?utente_id=eq." . urlencode((string)$utenteId)
+        . "&data_inizio=gte." . urlencode($startIso)
+        . "&data_inizio=lte." . urlencode($endIso);
 
-    try {
-        $dtStart = new DateTimeImmutable($inizioRaw);
-        $dtStart = $dtStart->setTimezone($tz);
-    } catch (Throwable $e) {
-        $dtStart = null;
+    if ($orgId !== '') {
+        $query .= "&organizzazione_id=eq." . urlencode($orgId);
     }
-
-    try {
-        $dtEnd = $fineRaw !== '' ? (new DateTimeImmutable($fineRaw))->setTimezone($tz) : null;
-    } catch (Throwable $e) {
-        $dtEnd = null;
+    if ($repartoId !== '') {
+        $query .= "&reparto_id=eq." . urlencode($repartoId);
     }
+    $query .= "&select=id,organizzazione_id,reparto_id,utente_id,data_inizio,data_fine,tipo_evento,stato,note&order=data_inizio.asc";
 
-    return [$dtStart, $dtEnd];
+    $res = supabase_ct_request($query);
+    return is_array($res) ? $res : [];
 }
 
 if (isset($_GET['format']) && $_GET['format'] === 'ics') {
-    $rangeStart = (new DateTimeImmutable('-7 days 00:00:00', new DateTimeZone('Europe/Rome')))->format(DateTimeInterface::ATOM);
-    $rangeEnd = (new DateTimeImmutable('+120 days 23:59:59', new DateTimeZone('Europe/Rome')))->format(DateTimeInterface::ATOM);
+    $tzRome = new DateTimeZone('Europe/Rome');
+    $rangeStart = (new DateTimeImmutable('-7 days 00:00:00', $tzRome))->format(DateTimeInterface::ATOM);
+    $rangeEnd = (new DateTimeImmutable('+120 days 23:59:59', $tzRome))->format(DateTimeInterface::ATOM);
 
-    $resIcs = protur_fetch_pianificazione(
-        $supabaseUrl,
-        $supabaseKey,
-        $utenteId,
-        $rangeStart,
-        $rangeEnd,
-        $organizzazioneId,
-        $repartoId
-    );
+    $rowsIcs = protur_fetch_pianificazione_utente($utente_id, $rangeStart, $rangeEnd, $org_selezionata, $reparto_selezionato);
 
     header('Content-Type: text/calendar; charset=utf-8');
-    header('Content-Disposition: inline; filename="protur_pianificazione_' . preg_replace('/[^a-zA-Z0-9_-]/', '', $utenteId) . '.ics"');
+    header('Content-Disposition: inline; filename="protur_turno_' . preg_replace('/[^a-zA-Z0-9_-]/', '', (string)$utente_id) . '.ics"');
 
     echo "BEGIN:VCALENDAR\r\n";
     echo "VERSION:2.0\r\n";
-    echo "PRODID:-//Protur.it//Pianificazione Personale//IT\r\n";
+    echo "PRODID:-//PRO-TUR//Turno Personale//IT\r\n";
     echo "CALSCALE:GREGORIAN\r\n";
     echo "METHOD:PUBLISH\r\n";
 
-    if ($resIcs['ok']) {
-        foreach ($resIcs['data'] as $row) {
-            [$dtStart, $dtEnd] = protur_parse_event_times($row);
-            if (!$dtStart instanceof DateTimeImmutable) {
-                continue;
-            }
-            if (!$dtEnd instanceof DateTimeImmutable || $dtEnd <= $dtStart) {
-                $dtEnd = $dtStart->modify('+6 hours');
-            }
-
-            $tipo = strtoupper(trim((string)($row['tipo_evento'] ?? 'TURNO')));
-            $stato = trim((string)($row['stato'] ?? ''));
-            $summary = 'Turno ' . $tipo . ($stato !== '' ? ' (' . $stato . ')' : '');
-            $uid = md5((string)($row['id'] ?? ($utenteId . $dtStart->format('c')))) . '@protur.it';
-
-            echo "BEGIN:VEVENT\r\n";
-            echo "UID:" . $uid . "\r\n";
-            echo "DTSTAMP:" . gmdate('Ymd\THis\Z') . "\r\n";
-            echo "DTSTART;TZID=Europe/Rome:" . $dtStart->format('Ymd\THis') . "\r\n";
-            echo "DTEND;TZID=Europe/Rome:" . $dtEnd->format('Ymd\THis') . "\r\n";
-            echo "SUMMARY:" . addcslashes($summary, ",;\\") . "\r\n";
-            echo "END:VEVENT\r\n";
+    foreach ($rowsIcs as $row) {
+        $dtS = protur_parse_dt($row['data_inizio'] ?? '');
+        if (!$dtS instanceof DateTimeImmutable) {
+            continue;
         }
+        $dtE = protur_parse_dt($row['data_fine'] ?? '');
+        if (!$dtE instanceof DateTimeImmutable || $dtE <= $dtS) {
+            $dtE = $dtS->modify('+6 hours');
+        }
+        $tipo = strtoupper(trim((string)($row['tipo_evento'] ?? 'TURNO')));
+        $stato = trim((string)($row['stato'] ?? ''));
+        $summary = 'Turno ' . $tipo . ($stato !== '' ? ' (' . $stato . ')' : '');
+        $uid = md5((string)($row['id'] ?? ($utente_id . $dtS->format('c')))) . '@protur.it';
+
+        echo "BEGIN:VEVENT\r\n";
+        echo "UID:" . $uid . "\r\n";
+        echo "DTSTAMP:" . gmdate('Ymd\THis\Z') . "\r\n";
+        echo "DTSTART;TZID=Europe/Rome:" . $dtS->format('Ymd\THis') . "\r\n";
+        echo "DTEND;TZID=Europe/Rome:" . $dtE->format('Ymd\THis') . "\r\n";
+        echo "SUMMARY:" . addcslashes($summary, ",;\\") . "\r\n";
+        echo "END:VEVENT\r\n";
     }
 
     echo "END:VCALENDAR\r\n";
@@ -216,31 +181,33 @@ $tzRome = new DateTimeZone('Europe/Rome');
 $startMonthIso = (new DateTimeImmutable($inizioMese . ' 00:00:00', $tzRome))->format(DateTimeInterface::ATOM);
 $endMonthIso = (new DateTimeImmutable($fineMese . ' 23:59:59', $tzRome))->format(DateTimeInterface::ATOM);
 
+$rowsMese = protur_fetch_pianificazione_utente($utente_id, $startMonthIso, $endMonthIso, $org_selezionata, $reparto_selezionato);
+
+// Fallback: se il filtro reparto/org esclude tutto in questo mese, controlla senza filtro reparto/org per segnalare o mostrare
+$filtroApplicatoConEsitoVuoto = false;
+if (empty($rowsMese) && ($org_selezionata !== '' || $reparto_selezionato !== '')) {
+    $rowsFallback = protur_fetch_pianificazione_utente($utente_id, $startMonthIso, $endMonthIso, '', '');
+    if (!empty($rowsFallback)) {
+        $filtroApplicatoConEsitoVuoto = true;
+    }
+}
+
 $turniPerGiorno = [];
-$erroreCaricamento = null;
+foreach ($rowsMese as $row) {
+    $dtS = protur_parse_dt($row['data_inizio'] ?? '');
+    if (!$dtS instanceof DateTimeImmutable) {
+        continue;
+    }
+    $dtE = protur_parse_dt($row['data_fine'] ?? '');
+    $row['_dt_start'] = $dtS;
+    $row['_dt_end'] = $dtE;
+    $turniPerGiorno[$dtS->format('Y-m-d')][] = $row;
+}
 
-$res = protur_fetch_pianificazione(
-    $supabaseUrl,
-    $supabaseKey,
-    $utenteId,
-    $startMonthIso,
-    $endMonthIso,
-    $organizzazioneId,
-    $repartoId
-);
-
-if (!$res['ok']) {
-    $erroreCaricamento = $res['error'];
-} else {
-    foreach ($res['data'] as $row) {
-        [$dtStart, $dtEnd] = protur_parse_event_times($row);
-        if (!$dtStart instanceof DateTimeImmutable) {
-            continue;
-        }
-        $dayKey = $dtStart->format('Y-m-d');
-        $row['_dt_start'] = $dtStart;
-        $row['_dt_end'] = $dtEnd;
-        $turniPerGiorno[$dayKey][] = $row;
+$mappaReparti = [];
+foreach ($reparti_lista as $rep) {
+    if (!empty($rep['id'])) {
+        $mappaReparti[$rep['id']] = $rep['nome'] ?? $rep['id'];
     }
 }
 
@@ -253,178 +220,171 @@ $badgeMap = [
     'RP' => 'bg-secondary text-white',
 ];
 
+$nomeOperatore = (string)($utente_corrente_info['nome'] ?? ($_SESSION['utente']['nome'] ?? $utente_id));
+$ruoloOperatore = (string)($utente_corrente_info['ruolo'] ?? $ruolo_raw);
+
 $queryBase = [
-    'organizzazione_id' => $organizzazioneId,
-    'reparto_id' => $repartoId,
+    'organizzazione_id' => $org_selezionata,
+    'reparto_id' => $reparto_selezionato,
 ];
 $buildUrl = static function (array $extra) use ($queryBase): string {
     $merged = array_filter(array_merge($queryBase, $extra), static fn($v) => $v !== null && $v !== '');
     return '?' . http_build_query($merged);
 };
 ?>
-<!doctype html>
+<!DOCTYPE html>
 <html lang="it">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Protur.it — Turno Personale</title>
-  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
-  <style>
-    .cal-grid {
-      display: grid;
-      grid-template-columns: repeat(7, minmax(0, 1fr));
-      gap: 6px;
-    }
-    .cal-head {
-      font-weight: 600;
-      text-align: center;
-      padding: 8px 4px;
-      background: #f1f5f9;
-      border-radius: 6px;
-      font-size: 0.85rem;
-    }
-    .cal-cell {
-      min-height: 112px;
-      border: 1px solid #e2e8f0;
-      border-radius: 8px;
-      padding: 6px;
-      background: #ffffff;
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-    }
-    .cal-cell.empty {
-      background: #f8fafc;
-      border-style: dashed;
-    }
-    .cal-cell.today {
-      border-color: #0d6efd;
-      box-shadow: inset 0 0 0 1px #0d6efd;
-    }
-    .cal-day-num {
-      font-size: 0.82rem;
-      font-weight: 600;
-      color: #334155;
-    }
-    .turno-chip {
-      font-size: 0.78rem;
-      padding: 3px 6px;
-      border-radius: 5px;
-      line-height: 1.25;
-      cursor: pointer;
-    }
-  </style>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Turno Personale - PRO-TUR</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.0/font/bootstrap-icons.css">
+    <style>
+        body { background-color: #f8fafc; padding-bottom: 70px; color: #334155; }
+        .card { border: none; border-radius: 10px; box-shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.05); background: #ffffff; }
+        .cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+        .cal-head { font-weight: 600; text-align: center; padding: 8px 4px; background: #e2e8f0; border-radius: 6px; font-size: 0.85rem; }
+        .cal-cell { min-height: 112px; border: 1px solid #e2e8f0; border-radius: 8px; padding: 6px; background: #ffffff; display: flex; flex-direction: column; gap: 4px; }
+        .cal-cell.empty { background: #f1f5f9; border-style: dashed; }
+        .cal-cell.today { border-color: #0d6efd; box-shadow: inset 0 0 0 1px #0d6efd; }
+        .cal-day-num { font-size: 0.82rem; font-weight: 600; color: #334155; }
+        .turno-chip { font-size: 0.78rem; padding: 3px 6px; border-radius: 5px; line-height: 1.25; cursor: pointer; }
+    </style>
 </head>
-<body class="bg-light">
-<div class="container py-4">
-  <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
-    <div>
-      <h1 class="h4 mb-0">Turno personale — <?= htmlspecialchars($utenteNome, ENT_QUOTES, 'UTF-8') ?></h1>
-      <small class="text-muted">
-        Tabella <code>public.pianificazione</code>
-        <?php if ($organizzazioneId !== ''): ?> | Struttura: <code><?= htmlspecialchars($organizzazioneId, ENT_QUOTES, 'UTF-8') ?></code><?php endif; ?>
-        <?php if ($repartoId !== ''): ?> | Reparto: <code><?= htmlspecialchars($repartoId, ENT_QUOTES, 'UTF-8') ?></code><?php endif; ?>
-      </small>
+<body>
+
+<nav class="navbar navbar-expand-lg navbar-dark bg-dark mb-4">
+    <div class="container-fluid">
+        <a class="navbar-brand fw-bold" href="dashboard.php"><i class="bi bi-hospital"></i> PRO-TUR | Turno Personale</a>
+        <div class="collapse navbar-collapse" id="navbarNav">
+            <ul class="navbar-nav ms-auto">
+                <li class="nav-item"><a class="nav-link" href="dashboard.php">Dashboard</a></li>
+                <li class="nav-item"><a class="nav-link" href="planner.php">Planner Mensile</a></li>
+                <li class="nav-item"><a class="nav-link active" href="calendario_personale.php">Turno Personale</a></li>
+                <li class="nav-item"><a class="nav-link" href="ferie.php">Ferie e Assenze</a></li>
+                <li class="nav-item"><a class="nav-link" href="cambi_turno.php">Cambi Turno</a></li>
+                <li class="nav-item"><a class="nav-link text-danger" href="logout.php">Logout</a></li>
+            </ul>
+        </div>
     </div>
-    <div class="d-flex flex-wrap gap-2">
-      <a class="btn btn-outline-secondary btn-sm" href="tabellone.php">Tabellone reparto</a>
-      <a class="btn btn-outline-secondary btn-sm" href="<?= htmlspecialchars($buildUrl(['mese' => $mesePrec]), ENT_QUOTES, 'UTF-8') ?>">Mese prec.</a>
-      <span class="btn btn-primary btn-sm disabled"><?= htmlspecialchars($mese, ENT_QUOTES, 'UTF-8') ?></span>
-      <a class="btn btn-outline-secondary btn-sm" href="<?= htmlspecialchars($buildUrl(['mese' => $meseSucc]), ENT_QUOTES, 'UTF-8') ?>">Mese succ.</a>
-      <a class="btn btn-success btn-sm" href="<?= htmlspecialchars($buildUrl(['format' => 'ics']), ENT_QUOTES, 'UTF-8') ?>">Esporta / Abbona .ICS</a>
+</nav>
+
+<div class="container-fluid px-4">
+    <div class="card p-3 mb-4">
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
+            <div>
+                <h2 class="h4 mb-1 fw-bold text-dark"><i class="bi bi-calendar3 text-primary"></i> Turno Personale — <?php echo htmlspecialchars($nomeOperatore); ?></h2>
+                <small class="text-muted">
+                    Ruolo: <strong><?php echo htmlspecialchars($ruoloOperatore ?: '-'); ?></strong>
+                    <?php if ($org_selezionata !== ''): ?> | Struttura: <code><?php echo htmlspecialchars($org_selezionata); ?></code><?php endif; ?>
+                    <?php if ($reparto_selezionato !== ''): ?> | Reparto: <strong><?php echo htmlspecialchars($mappaReparti[$reparto_selezionato] ?? $reparto_selezionato); ?></strong><?php endif; ?>
+                </small>
+            </div>
+            <div class="d-flex flex-wrap gap-2">
+                <a class="btn btn-outline-secondary btn-sm" href="planner.php">Planner reparto</a>
+                <a class="btn btn-outline-secondary btn-sm" href="<?php echo htmlspecialchars($buildUrl(['mese' => $mesePrec])); ?>">Mese prec.</a>
+                <span class="btn btn-primary btn-sm disabled"><?php echo htmlspecialchars($mese); ?></span>
+                <a class="btn btn-outline-secondary btn-sm" href="<?php echo htmlspecialchars($buildUrl(['mese' => $meseSucc])); ?>">Mese succ.</a>
+                <a class="btn btn-success btn-sm" href="<?php echo htmlspecialchars($buildUrl(['format' => 'ics'])); ?>">Esporta / Abbona .ICS</a>
+            </div>
+        </div>
     </div>
-  </div>
 
-  <?php if ($erroreCaricamento !== null): ?>
-    <div class="alert alert-warning" role="alert">
-      <?= htmlspecialchars($erroreCaricamento, ENT_QUOTES, 'UTF-8') ?>
+    <?php if ($filtroApplicatoConEsitoVuoto): ?>
+        <div class="alert alert-info py-2 small shadow-sm" role="alert">
+            Nessun turno trovato nel mese con i filtri struttura/reparto correnti, ma risultano turni assegnati al tuo utente su altro reparto o senza filtro.
+            <a class="alert-link ms-1" href="?mese=<?php echo urlencode($mese); ?>">Mostra tutti i miei turni del mese</a>
+        </div>
+    <?php endif; ?>
+
+    <div class="card p-3">
+        <div class="cal-grid mb-2">
+            <?php foreach (['Lun', 'Mar', 'Mer', 'Gio', 'Ven', 'Sab', 'Dom'] as $d): ?>
+                <div class="cal-head"><?php echo $d; ?></div>
+            <?php endforeach; ?>
+        </div>
+
+        <div class="cal-grid">
+            <?php for ($i = 1; $i < $primoGiornoSettimana; $i++): ?>
+                <div class="cal-cell empty"></div>
+            <?php endfor; ?>
+
+            <?php for ($day = 1; $day <= $giorniNelMese; $day++): ?>
+                <?php
+                    $dataStr = sprintf('%s-%02d', $mese, $day);
+                    $isToday = ($dataStr === date('Y-m-d'));
+                    $eventi = $turniPerGiorno[$dataStr] ?? [];
+                ?>
+                <div class="cal-cell <?php echo $isToday ? 'today' : ''; ?>">
+                    <div class="cal-day-num"><?php echo $day; ?></div>
+                    <?php foreach ($eventi as $ev): ?>
+                        <?php
+                            $tipo = strtoupper(trim((string)($ev['tipo_evento'] ?? '')));
+                            $cls = $badgeMap[$tipo] ?? 'bg-secondary text-white';
+                            $stato = (string)($ev['stato'] ?? '');
+                            $note = (string)($ev['note'] ?? '');
+                            $orgRow = (string)($ev['organizzazione_id'] ?? '');
+                            $repRow = (string)($ev['reparto_id'] ?? '');
+                            $repLabel = $repRow !== '' ? ($mappaReparti[$repRow] ?? $repRow) : '-';
+                            /** @var DateTimeImmutable $dtS */
+                            $dtS = $ev['_dt_start'];
+                            /** @var ?DateTimeImmutable $dtE */
+                            $dtE = $ev['_dt_end'];
+                            $orarioStr = $dtS->format('H:i') . ($dtE instanceof DateTimeImmutable ? ' - ' . $dtE->format('H:i') : '');
+                        ?>
+                        <div class="turno-chip <?php echo $cls; ?>"
+                             data-bs-toggle="modal"
+                             data-bs-target="#dettaglioTurnoModal"
+                             data-data="<?php echo htmlspecialchars($dtS->format('Y-m-d')); ?>"
+                             data-tipo="<?php echo htmlspecialchars($tipo); ?>"
+                             data-orario="<?php echo htmlspecialchars($orarioStr); ?>"
+                             data-stato="<?php echo htmlspecialchars($stato); ?>"
+                             data-org="<?php echo htmlspecialchars($orgRow); ?>"
+                             data-reparto="<?php echo htmlspecialchars($repLabel); ?>"
+                             data-note="<?php echo htmlspecialchars($note); ?>">
+                            <strong><?php echo htmlspecialchars($tipo); ?></strong>
+                            <span><?php echo htmlspecialchars($dtS->format('H:i')); ?></span>
+                        </div>
+                    <?php endforeach; ?>
+                </div>
+            <?php endfor; ?>
+        </div>
     </div>
-  <?php endif; ?>
-
-  <div class="cal-grid mb-2">
-    <?php foreach (['Lun', 'Mar', 'Mer', 'Gio', 'Ven', 'Sab', 'Dom'] as $d): ?>
-      <div class="cal-head"><?= $d ?></div>
-    <?php endforeach; ?>
-  </div>
-
-  <div class="cal-grid">
-    <?php for ($i = 1; $i < $primoGiornoSettimana; $i++): ?>
-      <div class="cal-cell empty"></div>
-    <?php endfor; ?>
-
-    <?php for ($day = 1; $day <= $giorniNelMese; $day++): ?>
-      <?php
-        $dataStr = sprintf('%s-%02d', $mese, $day);
-        $isToday = ($dataStr === date('Y-m-d'));
-        $eventi = $turniPerGiorno[$dataStr] ?? [];
-      ?>
-      <div class="cal-cell <?= $isToday ? 'today' : '' ?>">
-        <div class="cal-day-num"><?= $day ?></div>
-        <?php foreach ($eventi as $ev): ?>
-          <?php
-            $tipo = strtoupper(trim((string)($ev['tipo_evento'] ?? '')));
-            $cls = $badgeMap[$tipo] ?? 'bg-secondary text-white';
-            $stato = (string)($ev['stato'] ?? '');
-            $note = (string)($ev['note'] ?? '');
-            $orgRow = (string)($ev['organizzazione_id'] ?? '');
-            $repRow = (string)($ev['reparto_id'] ?? '');
-            /** @var DateTimeImmutable $dtS */
-            $dtS = $ev['_dt_start'];
-            /** @var ?DateTimeImmutable $dtE */
-            $dtE = $ev['_dt_end'];
-            $orarioStr = $dtS->format('H:i') . ($dtE instanceof DateTimeImmutable ? ' - ' . $dtE->format('H:i') : '');
-          ?>
-          <div class="turno-chip <?= $cls ?>"
-               data-bs-toggle="modal"
-               data-bs-target="#dettaglioTurnoModal"
-               data-data="<?= htmlspecialchars($dtS->format('Y-m-d'), ENT_QUOTES, 'UTF-8') ?>"
-               data-tipo="<?= htmlspecialchars($tipo, ENT_QUOTES, 'UTF-8') ?>"
-               data-orario="<?= htmlspecialchars($orarioStr, ENT_QUOTES, 'UTF-8') ?>"
-               data-stato="<?= htmlspecialchars($stato, ENT_QUOTES, 'UTF-8') ?>"
-               data-org="<?= htmlspecialchars($orgRow, ENT_QUOTES, 'UTF-8') ?>"
-               data-reparto="<?= htmlspecialchars($repRow, ENT_QUOTES, 'UTF-8') ?>"
-               data-note="<?= htmlspecialchars($note, ENT_QUOTES, 'UTF-8') ?>">
-            <strong><?= htmlspecialchars($tipo, ENT_QUOTES, 'UTF-8') ?></strong>
-            <span><?= htmlspecialchars($dtS->format('H:i'), ENT_QUOTES, 'UTF-8') ?></span>
-          </div>
-        <?php endforeach; ?>
-      </div>
-    <?php endfor; ?>
-  </div>
 </div>
 
 <div class="modal fade" id="dettaglioTurnoModal" tabindex="-1" aria-hidden="true">
-  <div class="modal-dialog">
-    <div class="modal-content">
-      <div class="modal-header">
-        <h5 class="modal-title" id="modalTitolo">Dettaglio turno</h5>
-        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Chiudi"></button>
-      </div>
-      <div class="modal-body">
-        <p class="mb-1"><strong>Data:</strong> <span id="mData"></span></p>
-        <p class="mb-1"><strong>Orario:</strong> <span id="mOrario"></span></p>
-        <p class="mb-1"><strong>Stato:</strong> <span id="mStato"></span></p>
-        <p class="mb-1"><strong>Struttura (organizzazione_id):</strong> <span id="mOrg"></span></p>
-        <p class="mb-1"><strong>Reparto (reparto_id):</strong> <span id="mReparto"></span></p>
-        <p class="mb-0"><strong>Note:</strong> <span id="mNote"></span></p>
-      </div>
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title" id="modalTitolo">Dettaglio turno</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Chiudi"></button>
+            </div>
+            <div class="modal-body">
+                <p class="mb-1"><strong>Data:</strong> <span id="mData"></span></p>
+                <p class="mb-1"><strong>Orario:</strong> <span id="mOrario"></span></p>
+                <p class="mb-1"><strong>Stato:</strong> <span id="mStato"></span></p>
+                <p class="mb-1"><strong>Struttura (organizzazione_id):</strong> <span id="mOrg"></span></p>
+                <p class="mb-1"><strong>Reparto:</strong> <span id="mReparto"></span></p>
+                <p class="mb-0"><strong>Note:</strong> <span id="mNote"></span></p>
+            </div>
+        </div>
     </div>
-  </div>
 </div>
 
-<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
 <script>
 const modalEl = document.getElementById('dettaglioTurnoModal');
 modalEl.addEventListener('show.bs.modal', (event) => {
-  const target = event.relatedTarget;
-  if (!target) return;
-  document.getElementById('modalTitolo').textContent = 'Turno ' + (target.dataset.tipo || '');
-  document.getElementById('mData').textContent = target.dataset.data || '';
-  document.getElementById('mOrario').textContent = target.dataset.orario || '';
-  document.getElementById('mStato').textContent = target.dataset.stato || '-';
-  document.getElementById('mOrg').textContent = target.dataset.org || '-';
-  document.getElementById('mReparto').textContent = target.dataset.reparto || '-';
-  document.getElementById('mNote').textContent = target.dataset.note || '-';
+    const target = event.relatedTarget;
+    if (!target) return;
+    document.getElementById('modalTitolo').textContent = 'Turno ' + (target.dataset.tipo || '');
+    document.getElementById('mData').textContent = target.dataset.data || '';
+    document.getElementById('mOrario').textContent = target.dataset.orario || '';
+    document.getElementById('mStato').textContent = target.dataset.stato || '-';
+    document.getElementById('mOrg').textContent = target.dataset.org || '-';
+    document.getElementById('mReparto').textContent = target.dataset.reparto || '-';
+    document.getElementById('mNote').textContent = target.dataset.note || '-';
 });
 </script>
 </body>
