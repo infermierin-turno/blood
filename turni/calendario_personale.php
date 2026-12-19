@@ -104,12 +104,16 @@ $mese = (isset($_GET['mese']) && preg_match('/^\d{4}-\d{2}$/', $_GET['mese']))
     ? $_GET['mese']
     : date('Y-m');
 
+$vista = (isset($_GET['vista']) && in_array($_GET['vista'], ['lista', 'griglia'], true))
+    ? $_GET['vista']
+    : 'lista';
+
 $queryBase = [
     'organizzazione_id' => $org_selezionata,
     'reparto_id' => $reparto_selezionato,
 ];
-$buildUrl = static function (array $extra) use ($queryBase): string {
-    $merged = array_filter(array_merge($queryBase, $extra), static fn($v) => $v !== null && $v !== '');
+$buildUrl = static function (array $extra) use ($queryBase, $vista): string {
+    $merged = array_filter(array_merge(['vista' => $vista], $queryBase, $extra), static fn($v) => $v !== null && $v !== '');
     return '?' . http_build_query($merged);
 };
 
@@ -348,6 +352,7 @@ if (empty($rowsMese) && ($org_selezionata !== '' || $reparto_selezionato !== '')
 }
 
 $turniPerGiorno = [];
+$conteggiCodici = [];
 foreach ($rowsMese as $row) {
     $dtS = protur_parse_dt($row['data_inizio'] ?? '');
     if (!$dtS instanceof DateTimeImmutable) {
@@ -359,39 +364,72 @@ foreach ($rowsMese as $row) {
     $row['_dt_end'] = $dtE;
     $row['_tipologia'] = $tip;
     $turniPerGiorno[$dtS->format('Y-m-d')][] = $row;
+    $codStat = strtoupper(trim((string)($tip['codice_breve'] ?? $row['tipo_evento'] ?? 'T')));
+    $conteggiCodici[$codStat] = ($conteggiCodici[$codStat] ?? 0) + 1;
 }
 
+$giorniSettimanaIt = [1 => 'Lun', 2 => 'Mar', 3 => 'Mer', 4 => 'Gio', 5 => 'Ven', 6 => 'Sab', 7 => 'Dom'];
 $nomeOperatore = (string)($utente_corrente_info['nome'] ?? ($_SESSION['utente']['nome'] ?? $utente_id));
 $ruoloOperatore = (string)($utente_corrente_info['ruolo'] ?? $ruolo_raw);
 $nomeStrutturaHeader = $org_selezionata !== '' ? ($mappaOrganizzazioni[$org_selezionata] ?? 'Struttura non censita') : 'Non assegnata';
 $nomeRepartoHeader = $reparto_selezionato !== '' ? ($mappaReparti[$reparto_selezionato] ?? 'Reparto non censito') : 'Non assegnato';
 $puoProporreCambio = (!$is_coordinatore && !$is_super_admin && !$is_capo_personale);
+$oggiStr = date('Y-m-d');
 ?>
 <!DOCTYPE html>
 <html lang="it">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>Turno Personale - PRO-TUR</title>
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.0/font/bootstrap-icons.css">
     <style>
-        body { background-color: #f8fafc; padding-bottom: 70px; color: #334155; }
-        .card { border: none; border-radius: 10px; box-shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.05); background: #ffffff; }
-        .cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
-        .cal-head { font-weight: 600; text-align: center; padding: 8px 4px; background: #e2e8f0; border-radius: 6px; font-size: 0.85rem; }
-        .cal-cell { min-height: 112px; border: 1px solid #e2e8f0; border-radius: 8px; padding: 6px; background: #ffffff; display: flex; flex-direction: column; gap: 4px; }
-        .cal-cell.empty { background: #f1f5f9; border-style: dashed; }
+        :root { --surface: #ffffff; --bg: #f1f5f9; --text: #0f172a; --muted: #64748b; }
+        body { background-color: var(--bg); color: var(--text); padding-bottom: 84px; -webkit-tap-highlight-color: transparent; }
+        .card { border: none; border-radius: 14px; box-shadow: 0 2px 12px rgba(15, 23, 42, 0.06); background: var(--surface); }
+        .kpi-strip { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; scrollbar-width: none; }
+        .kpi-strip::-webkit-scrollbar { display: none; }
+        .kpi-pill { flex: 0 0 auto; background: #fff; border: 1px solid #e2e8f0; border-radius: 999px; padding: 6px 12px; font-size: 0.8rem; font-weight: 600; white-space: nowrap; }
+
+        /* Vista mobile-first: agenda giornaliera touch-friendly */
+        .agenda-row { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-bottom: 1px solid #e2e8f0; cursor: pointer; transition: background 0.15s; }
+        .agenda-row:last-child { border-bottom: none; }
+        .agenda-row:active { background: #f8fafc; }
+        .agenda-row.is-today { background: #eff6ff; border-left: 4px solid #0d6efd; padding-left: 10px; }
+        .agenda-row.is-empty { opacity: 0.65; }
+        .agenda-date { width: 52px; flex-shrink: 0; text-align: center; }
+        .agenda-day-num { font-size: 1.15rem; font-weight: 700; line-height: 1.1; }
+        .agenda-day-name { font-size: 0.72rem; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+        .agenda-chips { display: flex; flex-wrap: wrap; gap: 6px; flex: 1; min-width: 0; }
+
+        /* Vista griglia mensile (tablet/desktop o switch esplicito) */
+        .cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 5px; }
+        .cal-head { font-weight: 600; text-align: center; padding: 6px 2px; background: #e2e8f0; border-radius: 6px; font-size: 0.78rem; }
+        .cal-cell { min-height: 96px; border: 1px solid #e2e8f0; border-radius: 8px; padding: 5px; background: #fff; display: flex; flex-direction: column; gap: 4px; }
+        .cal-cell.empty { background: #f8fafc; border-style: dashed; }
         .cal-cell.today { border-color: #0d6efd; box-shadow: inset 0 0 0 1px #0d6efd; }
-        .cal-day-num { font-size: 0.82rem; font-weight: 600; color: #334155; }
-        .turno-chip { font-size: 0.8rem; padding: 4px 7px; border-radius: 6px; line-height: 1.2; cursor: pointer; color: #ffffff; font-weight: 600; }
+        .cal-day-num { font-size: 0.78rem; font-weight: 700; color: #334155; }
+
+        .turno-chip { display: inline-flex; align-items: center; gap: 5px; font-size: 0.8rem; padding: 5px 9px; border-radius: 8px; line-height: 1.2; cursor: pointer; color: #fff; font-weight: 600; border: 0; text-align: left; }
+        .cal-cell .turno-chip { width: 100%; padding: 4px 6px; font-size: 0.76rem; }
+
+        /* Bottom bar mobile per navigazione mese veloce */
+        .mobile-month-bar { position: fixed; bottom: 0; left: 0; right: 0; z-index: 1030; background: rgba(255,255,255,0.96); backdrop-filter: blur(8px); border-top: 1px solid #cbd5e1; padding: 8px 12px env(safe-area-inset-bottom); }
+        @media (min-width: 768px) {
+            .mobile-month-bar { display: none; }
+            body { padding-bottom: 40px; }
+        }
     </style>
 </head>
 <body>
 
-<nav class="navbar navbar-expand-lg navbar-dark bg-dark mb-4">
+<nav class="navbar navbar-expand-lg navbar-dark bg-dark mb-3 sticky-top">
     <div class="container-fluid">
-        <a class="navbar-brand fw-bold" href="dashboard.php"><i class="bi bi-hospital"></i> PRO-TUR | Turno Personale</a>
+        <a class="navbar-brand fw-bold fs-6" href="dashboard.php"><i class="bi bi-hospital"></i> PRO-TUR</a>
+        <button class="navbar-toggler border-0" type="button" data-bs-toggle="collapse" data-bs-target="#navbarNav" aria-label="Menu">
+            <span class="navbar-toggler-icon"></span>
+        </button>
         <div class="collapse navbar-collapse" id="navbarNav">
             <ul class="navbar-nav ms-auto">
                 <li class="nav-item"><a class="nav-link" href="dashboard.php">Dashboard</a></li>
@@ -405,7 +443,7 @@ $puoProporreCambio = (!$is_coordinatore && !$is_super_admin && !$is_capo_persona
     </div>
 </nav>
 
-<div class="container-fluid px-4">
+<div class="container-fluid px-3 px-md-4">
     <?php if (isset($_GET['msg']) && $_GET['msg'] === 'cambio_inviato'): ?>
         <div class="alert alert-success py-2 small shadow-sm">Proposta di cambio turno inviata con successo al collega.</div>
     <?php endif; ?>
@@ -414,101 +452,199 @@ $puoProporreCambio = (!$is_coordinatore && !$is_super_admin && !$is_capo_persona
     <?php endif; ?>
     <?php if ($filtroApplicatoConEsitoVuoto): ?>
         <div class="alert alert-info py-2 small shadow-sm">
-            Nessun turno trovato nel mese con i filtri attuali, ma risultano turni su altro reparto/struttura.
-            <a class="alert-link ms-1" href="?mese=<?php echo urlencode($mese); ?>">Mostra tutti</a>
+            Nessun turno nel mese con i filtri attuali, ma risultano turni su altro reparto.
+            <a class="alert-link ms-1" href="?mese=<?php echo urlencode($mese); ?>&vista=<?php echo urlencode($vista); ?>">Mostra tutti</a>
         </div>
     <?php endif; ?>
 
-    <div class="card p-3 mb-4">
-        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
+    <div class="card p-3 mb-3">
+        <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-center gap-2">
             <div>
-                <h2 class="h4 mb-1 fw-bold text-dark"><i class="bi bi-calendar3 text-primary"></i> Turno Personale — <?php echo htmlspecialchars($nomeOperatore); ?></h2>
-                <small class="text-muted">
-                    Ruolo: <strong><?php echo htmlspecialchars($ruoloOperatore ?: '-'); ?></strong>
-                    | Struttura: <strong><?php echo htmlspecialchars($nomeStrutturaHeader); ?></strong>
-                    | Reparto: <strong><?php echo htmlspecialchars($nomeRepartoHeader); ?></strong>
-                </small>
+                <h1 class="h5 mb-1 fw-bold text-dark"><i class="bi bi-calendar3 text-primary"></i> <?php echo htmlspecialchars($nomeOperatore); ?></h1>
+                <div class="small text-muted">
+                    <span><?php echo htmlspecialchars($ruoloOperatore ?: '-'); ?></span> ·
+                    <span><?php echo htmlspecialchars($nomeRepartoHeader); ?></span> ·
+                    <span class="d-none d-sm-inline"><?php echo htmlspecialchars($nomeStrutturaHeader); ?></span>
+                </div>
             </div>
             <div class="d-flex flex-wrap gap-2">
-                <a class="btn btn-outline-secondary btn-sm" href="planner.php">Planner reparto</a>
-                <a class="btn btn-outline-secondary btn-sm" href="<?php echo htmlspecialchars($buildUrl(['mese' => $mesePrec])); ?>">Mese prec.</a>
+                <div class="btn-group btn-group-sm" role="group" aria-label="Vista calendario">
+                    <a class="btn <?php echo $vista === 'lista' ? 'btn-dark' : 'btn-outline-dark'; ?>" href="<?php echo htmlspecialchars($buildUrl(['mese' => $mese, 'vista' => 'lista'])); ?>">
+                        <i class="bi bi-list-ul"></i> Agenda
+                    </a>
+                    <a class="btn <?php echo $vista === 'griglia' ? 'btn-dark' : 'btn-outline-dark'; ?>" href="<?php echo htmlspecialchars($buildUrl(['mese' => $mese, 'vista' => 'griglia'])); ?>">
+                        <i class="bi bi-grid-3x3"></i> Mese
+                    </a>
+                </div>
+                <a class="btn btn-outline-secondary btn-sm d-none d-md-inline-flex align-items-center" href="<?php echo htmlspecialchars($buildUrl(['mese' => $mesePrec])); ?>"><i class="bi bi-chevron-left"></i></a>
                 <span class="btn btn-primary btn-sm disabled"><?php echo htmlspecialchars($mese); ?></span>
-                <a class="btn btn-outline-secondary btn-sm" href="<?php echo htmlspecialchars($buildUrl(['mese' => $meseSucc])); ?>">Mese succ.</a>
-                <a class="btn btn-success btn-sm" href="<?php echo htmlspecialchars($buildUrl(['format' => 'ics'])); ?>">Esporta / Abbona .ICS</a>
+                <a class="btn btn-outline-secondary btn-sm d-none d-md-inline-flex align-items-center" href="<?php echo htmlspecialchars($buildUrl(['mese' => $meseSucc])); ?>"><i class="bi bi-chevron-right"></i></a>
+                <a class="btn btn-success btn-sm" href="<?php echo htmlspecialchars($buildUrl(['format' => 'ics'])); ?>"><i class="bi bi-calendar-plus"></i> .ICS</a>
             </div>
         </div>
+
+        <?php if (!empty($conteggiCodici)): ?>
+            <div class="kpi-strip mt-3">
+                <?php foreach ($conteggiCodici as $cod => $cnt): ?>
+                    <span class="kpi-pill"><?php echo htmlspecialchars($cod); ?>: <?php echo (int)$cnt; ?></span>
+                <?php endforeach; ?>
+            </div>
+        <?php endif; ?>
     </div>
 
-    <div class="card p-3">
-        <div class="cal-grid mb-2">
-            <?php foreach (['Lun', 'Mar', 'Mer', 'Gio', 'Ven', 'Sab', 'Dom'] as $d): ?>
-                <div class="cal-head"><?php echo $d; ?></div>
-            <?php endforeach; ?>
-        </div>
-
-        <div class="cal-grid">
-            <?php for ($i = 1; $i < $primoGiornoSettimana; $i++): ?>
-                <div class="cal-cell empty"></div>
-            <?php endfor; ?>
-
+    <?php if ($vista === 'lista'): ?>
+        <div class="card overflow-hidden">
+            <div class="d-flex justify-content-between align-items-center px-3 py-2 bg-light border-bottom small">
+                <span class="fw-semibold text-muted">Tocca un turno per dettagli o cambio</span>
+                <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none" id="btnToggleEmpty">Nascondi giorni vuoti</button>
+            </div>
             <?php for ($day = 1; $day <= $giorniNelMese; $day++): ?>
                 <?php
                     $dataStr = sprintf('%s-%02d', $mese, $day);
-                    $isToday = ($dataStr === date('Y-m-d'));
+                    $dow = (int)date('N', strtotime($dataStr));
+                    $isToday = ($dataStr === $oggiStr);
                     $eventi = $turniPerGiorno[$dataStr] ?? [];
+                    $isEmpty = empty($eventi);
                 ?>
-                <div class="cal-cell <?php echo $isToday ? 'today' : ''; ?>">
-                    <div class="cal-day-num"><?php echo $day; ?></div>
-                    <?php foreach ($eventi as $ev): ?>
-                        <?php
-                            /** @var DateTimeImmutable $dtS */
-                            $dtS = $ev['_dt_start'];
-                            /** @var ?DateTimeImmutable $dtE */
-                            $dtE = $ev['_dt_end'];
-                            $tip = $ev['_tipologia'];
-                            $codiceBreve = trim((string)($tip['codice_breve'] ?? ''));
-                            $nomeTurno = trim((string)($tip['nome_turno'] ?? ''));
-                            $colore = trim((string)($tip['colore'] ?? '#64748b'));
-                            if (!preg_match('/^#[0-9a-fA-F]{6}$/', $colore)) {
-                                $colore = '#64748b';
-                            }
-                            $orarioTipIni = !empty($tip['orario_inizio']) ? substr((string)$tip['orario_inizio'], 0, 5) : '';
-                            $orarioTipFin = !empty($tip['orario_fine']) ? substr((string)$tip['orario_fine'], 0, 5) : '';
-                            $orarioStr = ($orarioTipIni !== '' && $orarioTipFin !== '')
-                                ? $orarioTipIni . ' - ' . $orarioTipFin
-                                : $dtS->format('H:i') . ($dtE instanceof DateTimeImmutable ? ' - ' . $dtE->format('H:i') : '');
-                            $orgRow = (string)($ev['organizzazione_id'] ?? '');
-                            $repRow = (string)($ev['reparto_id'] ?? '');
-                            $orgLabel = $orgRow !== '' ? ($mappaOrganizzazioni[$orgRow] ?? 'Struttura non censita') : '-';
-                            $repLabel = $repRow !== '' ? ($mappaReparti[$repRow] ?? 'Reparto non censito') : '-';
-                            $labelChip = $codiceBreve !== '' ? $codiceBreve : ($nomeTurno !== '' ? $nomeTurno : 'TURNO');
-                            $scambiabile = $puoProporreCambio && !in_array(strtoupper($codiceBreve), ['R', 'RP', 'F', 'MAL', '104', 'PE'], true);
-                        ?>
-                        <div class="turno-chip"
-                             style="background-color: <?php echo htmlspecialchars($colore); ?>;"
-                             data-bs-toggle="modal"
-                             data-bs-target="#dettaglioTurnoModal"
-                             data-pianificazione-id="<?php echo htmlspecialchars((string)$ev['id']); ?>"
-                             data-scambiabile="<?php echo $scambiabile ? '1' : '0'; ?>"
-                             data-data="<?php echo htmlspecialchars($dtS->format('Y-m-d')); ?>"
-                             data-titolo="<?php echo htmlspecialchars($nomeTurno !== '' ? $nomeTurno : $labelChip); ?>"
-                             data-codice="<?php echo htmlspecialchars($labelChip); ?>"
-                             data-orario="<?php echo htmlspecialchars($orarioStr); ?>"
-                             data-stato="<?php echo htmlspecialchars((string)($ev['stato'] ?? '')); ?>"
-                             data-org="<?php echo htmlspecialchars($orgLabel); ?>"
-                             data-reparto="<?php echo htmlspecialchars($repLabel); ?>"
-                             data-note="<?php echo htmlspecialchars((string)($ev['note'] ?? '')); ?>">
-                            <?php echo htmlspecialchars($labelChip); ?>
-                        </div>
-                    <?php endforeach; ?>
+                <div class="agenda-row <?php echo $isToday ? 'is-today' : ''; ?> <?php echo $isEmpty ? 'is-empty empty-day-row' : ''; ?>">
+                    <div class="agenda-date">
+                        <div class="agenda-day-num <?php echo $dow === 7 ? 'text-danger' : ''; ?>"><?php echo $day; ?></div>
+                        <div class="agenda-day-name"><?php echo $giorniSettimanaIt[$dow]; ?></div>
+                    </div>
+                    <div class="agenda-chips">
+                        <?php if ($isEmpty): ?>
+                            <span class="text-muted small">Nessun turno</span>
+                        <?php else: ?>
+                            <?php foreach ($eventi as $ev): ?>
+                                <?php
+                                    /** @var DateTimeImmutable $dtS */
+                                    $dtS = $ev['_dt_start'];
+                                    /** @var ?DateTimeImmutable $dtE */
+                                    $dtE = $ev['_dt_end'];
+                                    $tip = $ev['_tipologia'];
+                                    $codiceBreve = trim((string)($tip['codice_breve'] ?? ''));
+                                    $nomeTurno = trim((string)($tip['nome_turno'] ?? ''));
+                                    $colore = trim((string)($tip['colore'] ?? '#64748b'));
+                                    if (!preg_match('/^#[0-9a-fA-F]{6}$/', $colore)) {
+                                        $colore = '#64748b';
+                                    }
+                                    $orarioTipIni = !empty($tip['orario_inizio']) ? substr((string)$tip['orario_inizio'], 0, 5) : '';
+                                    $orarioTipFin = !empty($tip['orario_fine']) ? substr((string)$tip['orario_fine'], 0, 5) : '';
+                                    $orarioStr = ($orarioTipIni !== '' && $orarioTipFin !== '')
+                                        ? $orarioTipIni . ' - ' . $orarioTipFin
+                                        : $dtS->format('H:i') . ($dtE instanceof DateTimeImmutable ? ' - ' . $dtE->format('H:i') : '');
+                                    $orgRow = (string)($ev['organizzazione_id'] ?? '');
+                                    $repRow = (string)($ev['reparto_id'] ?? '');
+                                    $orgLabel = $orgRow !== '' ? ($mappaOrganizzazioni[$orgRow] ?? 'Struttura non censita') : '-';
+                                    $repLabel = $repRow !== '' ? ($mappaReparti[$repRow] ?? 'Reparto non censito') : '-';
+                                    $labelChip = $codiceBreve !== '' ? $codiceBreve : ($nomeTurno !== '' ? $nomeTurno : 'TURNO');
+                                    $scambiabile = $puoProporreCambio && !in_array(strtoupper($codiceBreve), ['R', 'RP', 'F', 'MAL', '104', 'PE'], true);
+                                ?>
+                                <button type="button"
+                                        class="turno-chip"
+                                        style="background-color: <?php echo htmlspecialchars($colore); ?>;"
+                                        data-bs-toggle="modal"
+                                        data-bs-target="#dettaglioTurnoModal"
+                                        data-pianificazione-id="<?php echo htmlspecialchars((string)$ev['id']); ?>"
+                                        data-scambiabile="<?php echo $scambiabile ? '1' : '0'; ?>"
+                                        data-data="<?php echo htmlspecialchars($dtS->format('Y-m-d')); ?>"
+                                        data-titolo="<?php echo htmlspecialchars($nomeTurno !== '' ? $nomeTurno : $labelChip); ?>"
+                                        data-codice="<?php echo htmlspecialchars($labelChip); ?>"
+                                        data-orario="<?php echo htmlspecialchars($orarioStr); ?>"
+                                        data-stato="<?php echo htmlspecialchars((string)($ev['stato'] ?? '')); ?>"
+                                        data-org="<?php echo htmlspecialchars($orgLabel); ?>"
+                                        data-reparto="<?php echo htmlspecialchars($repLabel); ?>"
+                                        data-note="<?php echo htmlspecialchars((string)($ev['note'] ?? '')); ?>">
+                                    <span><?php echo htmlspecialchars($labelChip); ?></span>
+                                    <span class="opacity-75 fw-normal"><?php echo htmlspecialchars($orarioStr); ?></span>
+                                </button>
+                            <?php endforeach; ?>
+                        <?php endif; ?>
+                    </div>
                 </div>
             <?php endfor; ?>
         </div>
-    </div>
+    <?php else: ?>
+        <div class="card p-2 p-md-3">
+            <div class="cal-grid mb-2">
+                <?php foreach (['Lun', 'Mar', 'Mer', 'Gio', 'Ven', 'Sab', 'Dom'] as $d): ?>
+                    <div class="cal-head"><?php echo $d; ?></div>
+                <?php endforeach; ?>
+            </div>
+            <div class="cal-grid">
+                <?php for ($i = 1; $i < $primoGiornoSettimana; $i++): ?>
+                    <div class="cal-cell empty"></div>
+                <?php endfor; ?>
+                <?php for ($day = 1; $day <= $giorniNelMese; $day++): ?>
+                    <?php
+                        $dataStr = sprintf('%s-%02d', $mese, $day);
+                        $isToday = ($dataStr === $oggiStr);
+                        $eventi = $turniPerGiorno[$dataStr] ?? [];
+                    ?>
+                    <div class="cal-cell <?php echo $isToday ? 'today' : ''; ?>">
+                        <div class="cal-day-num"><?php echo $day; ?></div>
+                        <?php foreach ($eventi as $ev): ?>
+                            <?php
+                                /** @var DateTimeImmutable $dtS */
+                                $dtS = $ev['_dt_start'];
+                                /** @var ?DateTimeImmutable $dtE */
+                                $dtE = $ev['_dt_end'];
+                                $tip = $ev['_tipologia'];
+                                $codiceBreve = trim((string)($tip['codice_breve'] ?? ''));
+                                $nomeTurno = trim((string)($tip['nome_turno'] ?? ''));
+                                $colore = trim((string)($tip['colore'] ?? '#64748b'));
+                                if (!preg_match('/^#[0-9a-fA-F]{6}$/', $colore)) {
+                                    $colore = '#64748b';
+                                }
+                                $orarioTipIni = !empty($tip['orario_inizio']) ? substr((string)$tip['orario_inizio'], 0, 5) : '';
+                                $orarioTipFin = !empty($tip['orario_fine']) ? substr((string)$tip['orario_fine'], 0, 5) : '';
+                                $orarioStr = ($orarioTipIni !== '' && $orarioTipFin !== '')
+                                    ? $orarioTipIni . ' - ' . $orarioTipFin
+                                    : $dtS->format('H:i') . ($dtE instanceof DateTimeImmutable ? ' - ' . $dtE->format('H:i') : '');
+                                $orgRow = (string)($ev['organizzazione_id'] ?? '');
+                                $repRow = (string)($ev['reparto_id'] ?? '');
+                                $orgLabel = $orgRow !== '' ? ($mappaOrganizzazioni[$orgRow] ?? 'Struttura non censita') : '-';
+                                $repLabel = $repRow !== '' ? ($mappaReparti[$repRow] ?? 'Reparto non censito') : '-';
+                                $labelChip = $codiceBreve !== '' ? $codiceBreve : ($nomeTurno !== '' ? $nomeTurno : 'TURNO');
+                                $scambiabile = $puoProporreCambio && !in_array(strtoupper($codiceBreve), ['R', 'RP', 'F', 'MAL', '104', 'PE'], true);
+                            ?>
+                            <button type="button"
+                                    class="turno-chip"
+                                    style="background-color: <?php echo htmlspecialchars($colore); ?>;"
+                                    data-bs-toggle="modal"
+                                    data-bs-target="#dettaglioTurnoModal"
+                                    data-pianificazione-id="<?php echo htmlspecialchars((string)$ev['id']); ?>"
+                                    data-scambiabile="<?php echo $scambiabile ? '1' : '0'; ?>"
+                                    data-data="<?php echo htmlspecialchars($dtS->format('Y-m-d')); ?>"
+                                    data-titolo="<?php echo htmlspecialchars($nomeTurno !== '' ? $nomeTurno : $labelChip); ?>"
+                                    data-codice="<?php echo htmlspecialchars($labelChip); ?>"
+                                    data-orario="<?php echo htmlspecialchars($orarioStr); ?>"
+                                    data-stato="<?php echo htmlspecialchars((string)($ev['stato'] ?? '')); ?>"
+                                    data-org="<?php echo htmlspecialchars($orgLabel); ?>"
+                                    data-reparto="<?php echo htmlspecialchars($repLabel); ?>"
+                                    data-note="<?php echo htmlspecialchars((string)($ev['note'] ?? '')); ?>">
+                                <?php echo htmlspecialchars($labelChip); ?>
+                            </button>
+                        <?php endforeach; ?>
+                    </div>
+                <?php endfor; ?>
+            </div>
+        </div>
+    <?php endif; ?>
+</div>
+
+<div class="mobile-month-bar d-flex justify-content-between align-items-center gap-2">
+    <a class="btn btn-outline-secondary btn-sm flex-fill" href="<?php echo htmlspecialchars($buildUrl(['mese' => $mesePrec])); ?>">
+        <i class="bi bi-chevron-left"></i> Prec
+    </a>
+    <span class="fw-bold small px-2"><?php echo htmlspecialchars($mese); ?></span>
+    <a class="btn btn-outline-secondary btn-sm flex-fill" href="<?php echo htmlspecialchars($buildUrl(['mese' => $meseSucc])); ?>">
+        Succ <i class="bi bi-chevron-right"></i>
+    </a>
 </div>
 
 <div class="modal fade" id="dettaglioTurnoModal" tabindex="-1" aria-hidden="true">
-    <div class="modal-dialog">
+    <div class="modal-dialog modal-dialog-centered modal-fullscreen-sm-down">
         <div class="modal-content">
             <div class="modal-header">
                 <h5 class="modal-title" id="modalTitolo">Dettaglio turno</h5>
@@ -531,7 +667,7 @@ $puoProporreCambio = (!$is_coordinatore && !$is_super_admin && !$is_capo_persona
                         <input type="hidden" name="pianificazione_id" id="cambioPianificazioneId" value="">
                         <div class="mb-2">
                             <label for="utente_destinatario_id" class="form-label small fw-bold">Collega di pari ruolo (<?php echo htmlspecialchars($mioRuoloNorm); ?>)</label>
-                            <select class="form-select form-select-sm" id="utente_destinatario_id" name="utente_destinatario_id" required>
+                            <select class="form-select" id="utente_destinatario_id" name="utente_destinatario_id" required>
                                 <option value="">-- Seleziona collega --</option>
                                 <?php foreach ($colleghiCompatibili as $c): ?>
                                     <option value="<?php echo htmlspecialchars((string)$c['id']); ?>">
@@ -540,11 +676,11 @@ $puoProporreCambio = (!$is_coordinatore && !$is_super_admin && !$is_capo_persona
                                 <?php endforeach; ?>
                             </select>
                         </div>
-                        <div class="mb-2">
+                        <div class="mb-3">
                             <label for="note_cambio" class="form-label small fw-bold">Motivazione / Note</label>
-                            <input type="text" class="form-control form-control-sm" id="note_cambio" name="note" placeholder="Es. Motivi personali">
+                            <input type="text" class="form-control" id="note_cambio" name="note" placeholder="Es. Motivi personali">
                         </div>
-                        <button type="submit" class="btn btn-sm btn-primary w-100 fw-bold">
+                        <button type="submit" class="btn btn-primary w-100 fw-bold">
                             <i class="bi bi-send"></i> Invia proposta di cambio
                         </button>
                     </form>
@@ -586,6 +722,18 @@ modalEl.addEventListener('show.bs.modal', (event) => {
         boxMsg.classList.remove('d-none');
     }
 });
+
+const btnEmpty = document.getElementById('btnToggleEmpty');
+if (btnEmpty) {
+    let hiddenEmpty = false;
+    btnEmpty.addEventListener('click', () => {
+        hiddenEmpty = !hiddenEmpty;
+        document.querySelectorAll('.empty-day-row').forEach((row) => {
+            row.classList.toggle('d-none', hiddenEmpty);
+        });
+        btnEmpty.textContent = hiddenEmpty ? 'Mostra giorni vuoti' : 'Nascondi giorni vuoti';
+    });
+}
 </script>
 </body>
 </html>
