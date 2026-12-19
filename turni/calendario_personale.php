@@ -566,7 +566,10 @@ $giornoDefault = (substr($oggiStr, 0, 7) === $mese) ? $oggiStr : ($mese . '-01')
                 <p class="mb-1"><strong>Stato:</strong> <span id="mStato"></span></p>
                 <p class="mb-1"><strong>Struttura:</strong> <span id="mOrg"></span></p>
                 <p class="mb-1"><strong>Reparto:</strong> <span id="mReparto"></span></p>
-                <p class="mb-3"><strong>Note:</strong> <span id="mNote"></span></p>
+                <div class="mb-3">
+                    <strong>Note:</strong>
+                    <div id="mNote" class="p-2 mt-1 rounded bg-light border small text-break">-</div>
+                </div>
 
                 <hr>
                 <div id="boxCambioTurno" class="d-none">
@@ -617,7 +620,7 @@ function openTurnoModal(ev) {
     document.getElementById('mStato').textContent = ev.dataset.stato || '-';
     document.getElementById('mOrg').textContent = ev.dataset.org || '-';
     document.getElementById('mReparto').textContent = ev.dataset.reparto || '-';
-    document.getElementById('mNote').textContent = ev.dataset.note || '-';
+    document.getElementById('mNote').textContent = (ev.dataset.note && ev.dataset.note.trim() !== '') ? ev.dataset.note : '-';
     document.getElementById('cambioPianificazioneId').value = ev.dataset.evId || '';
 
     const boxForm = document.getElementById('boxCambioTurno');
@@ -654,8 +657,31 @@ function renderDaySheet(cell) {
 
         const info = document.createElement('div');
         info.className = 'flex-grow-1';
-        info.innerHTML = `<div class="fw-bold small">${p.dataset.titolo} (${p.dataset.codice})</div>
-                          <div class="text-muted small">${p.dataset.orario || '-'} · ${p.dataset.reparto || '-'}</div>`;
+        const titolo = p.dataset.titolo || '';
+        const codice = p.dataset.codice || '';
+        const orario = p.dataset.orario || '-';
+        const reparto = p.dataset.reparto || '-';
+        const struttura = p.dataset.org || '-';
+        const note = (p.dataset.note || '').trim();
+
+        const titleEl = document.createElement('div');
+        titleEl.className = 'fw-bold small';
+        titleEl.textContent = codice ? `${titolo} (${codice})` : titolo;
+
+        const metaEl = document.createElement('div');
+        metaEl.className = 'text-muted small';
+        metaEl.textContent = `${orario} · ${reparto} · ${struttura}`;
+
+        info.appendChild(titleEl);
+        info.appendChild(metaEl);
+
+        if (note !== '') {
+            const noteEl = document.createElement('div');
+            noteEl.className = 'small text-dark mt-1 text-break';
+            noteEl.textContent = `Note: ${note}`;
+            info.appendChild(noteEl);
+        }
+
         card.appendChild(bar);
         card.appendChild(info);
         card.addEventListener('click', () => openTurnoModal(p));
