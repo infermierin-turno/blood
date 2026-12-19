@@ -79,13 +79,6 @@ if (!empty($resUCorr) && is_array($resUCorr)) {
     $utente_corrente_info = $resUCorr[0];
 }
 
-// Recupero elenco reparti per filtro (coerente con pianificazione)
-$reparti_lista = [];
-$resRep = supabase_ct_request("reparti?select=id,nome,organizzazione_id&order=nome.asc");
-if (is_array($resRep)) {
-    $reparti_lista = $resRep;
-}
-
 $org_selezionata = (isset($_GET['organizzazione_id']) && preg_match('/^[0-9a-fA-F-]{36}$/', $_GET['organizzazione_id']))
     ? $_GET['organizzazione_id']
     : (string)$org_id_utente;
@@ -93,6 +86,33 @@ $org_selezionata = (isset($_GET['organizzazione_id']) && preg_match('/^[0-9a-fA-
 $reparto_selezionato = (isset($_GET['reparto_id']) && preg_match('/^[0-9a-fA-F-]{36}$/', $_GET['reparto_id']))
     ? $_GET['reparto_id']
     : (string)$reparto_id_utente;
+
+// Recupero nomi reali strutture (organizzazioni) e reparti
+$mappaOrganizzazioni = [];
+$resOrg = supabase_ct_request("organizzazioni?select=id,nome,denominazione,ragione_sociale&order=id.asc");
+if (is_array($resOrg)) {
+    foreach ($resOrg as $org) {
+        if (!empty($org['id'])) {
+            $nomeOrg = trim((string)($org['nome'] ?? $org['denominazione'] ?? $org['ragione_sociale'] ?? ''));
+            if ($nomeOrg !== '') {
+                $mappaOrganizzazioni[$org['id']] = $nomeOrg;
+            }
+        }
+    }
+}
+
+$mappaReparti = [];
+$resRep = supabase_ct_request("reparti?select=id,nome,organizzazione_id&order=nome.asc");
+if (is_array($resRep)) {
+    foreach ($resRep as $rep) {
+        if (!empty($rep['id'])) {
+            $nomeRep = trim((string)($rep['nome'] ?? ''));
+            if ($nomeRep !== '') {
+                $mappaReparti[$rep['id']] = $nomeRep;
+            }
+        }
+    }
+}
 
 $mese = (isset($_GET['mese']) && preg_match('/^\d{4}-\d{2}$/', $_GET['mese']))
     ? $_GET['mese']
@@ -161,7 +181,9 @@ if (isset($_GET['format']) && $_GET['format'] === 'ics') {
         }
         $tipo = strtoupper(trim((string)($row['tipo_evento'] ?? 'TURNO')));
         $stato = trim((string)($row['stato'] ?? ''));
-        $summary = 'Turno ' . $tipo . ($stato !== '' ? ' (' . $stato . ')' : '');
+        $repRow = (string)($row['reparto_id'] ?? '');
+        $nomeRepEv = $repRow !== '' ? ($mappaReparti[$repRow] ?? '') : '';
+        $summary = 'Turno ' . $tipo . ($nomeRepEv !== '' ? ' - ' . $nomeRepEv : '') . ($stato !== '' ? ' (' . $stato . ')' : '');
         $uid = md5((string)($row['id'] ?? ($utente_id . $dtS->format('c')))) . '@protur.it';
 
         echo "BEGIN:VEVENT\r\n";
@@ -183,7 +205,6 @@ $endMonthIso = (new DateTimeImmutable($fineMese . ' 23:59:59', $tzRome))->format
 
 $rowsMese = protur_fetch_pianificazione_utente($utente_id, $startMonthIso, $endMonthIso, $org_selezionata, $reparto_selezionato);
 
-// Fallback: se il filtro reparto/org esclude tutto in questo mese, controlla senza filtro reparto/org per segnalare o mostrare
 $filtroApplicatoConEsitoVuoto = false;
 if (empty($rowsMese) && ($org_selezionata !== '' || $reparto_selezionato !== '')) {
     $rowsFallback = protur_fetch_pianificazione_utente($utente_id, $startMonthIso, $endMonthIso, '', '');
@@ -204,13 +225,6 @@ foreach ($rowsMese as $row) {
     $turniPerGiorno[$dtS->format('Y-m-d')][] = $row;
 }
 
-$mappaReparti = [];
-foreach ($reparti_lista as $rep) {
-    if (!empty($rep['id'])) {
-        $mappaReparti[$rep['id']] = $rep['nome'] ?? $rep['id'];
-    }
-}
-
 $badgeMap = [
     'M'  => 'bg-primary text-white',
     'P'  => 'bg-warning text-dark',
@@ -222,6 +236,8 @@ $badgeMap = [
 
 $nomeOperatore = (string)($utente_corrente_info['nome'] ?? ($_SESSION['utente']['nome'] ?? $utente_id));
 $ruoloOperatore = (string)($utente_corrente_info['ruolo'] ?? $ruolo_raw);
+$nomeStrutturaHeader = $org_selezionata !== '' ? ($mappaOrganizzazioni[$org_selezionata] ?? 'Struttura non censita') : '';
+$nomeRepartoHeader = $reparto_selezionato !== '' ? ($mappaReparti[$reparto_selezionato] ?? 'Reparto non censito') : '';
 
 $queryBase = [
     'organizzazione_id' => $org_selezionata,
@@ -277,8 +293,8 @@ $buildUrl = static function (array $extra) use ($queryBase): string {
                 <h2 class="h4 mb-1 fw-bold text-dark"><i class="bi bi-calendar3 text-primary"></i> Turno Personale — <?php echo htmlspecialchars($nomeOperatore); ?></h2>
                 <small class="text-muted">
                     Ruolo: <strong><?php echo htmlspecialchars($ruoloOperatore ?: '-'); ?></strong>
-                    <?php if ($org_selezionata !== ''): ?> | Struttura: <code><?php echo htmlspecialchars($org_selezionata); ?></code><?php endif; ?>
-                    <?php if ($reparto_selezionato !== ''): ?> | Reparto: <strong><?php echo htmlspecialchars($mappaReparti[$reparto_selezionato] ?? $reparto_selezionato); ?></strong><?php endif; ?>
+                    <?php if ($nomeStrutturaHeader !== ''): ?> | Struttura: <strong><?php echo htmlspecialchars($nomeStrutturaHeader); ?></strong><?php endif; ?>
+                    <?php if ($nomeRepartoHeader !== ''): ?> | Reparto: <strong><?php echo htmlspecialchars($nomeRepartoHeader); ?></strong><?php endif; ?>
                 </small>
             </div>
             <div class="d-flex flex-wrap gap-2">
@@ -326,7 +342,8 @@ $buildUrl = static function (array $extra) use ($queryBase): string {
                             $note = (string)($ev['note'] ?? '');
                             $orgRow = (string)($ev['organizzazione_id'] ?? '');
                             $repRow = (string)($ev['reparto_id'] ?? '');
-                            $repLabel = $repRow !== '' ? ($mappaReparti[$repRow] ?? $repRow) : '-';
+                            $orgLabel = $orgRow !== '' ? ($mappaOrganizzazioni[$orgRow] ?? 'Struttura non censita') : '-';
+                            $repLabel = $repRow !== '' ? ($mappaReparti[$repRow] ?? 'Reparto non censito') : '-';
                             /** @var DateTimeImmutable $dtS */
                             $dtS = $ev['_dt_start'];
                             /** @var ?DateTimeImmutable $dtE */
@@ -340,7 +357,7 @@ $buildUrl = static function (array $extra) use ($queryBase): string {
                              data-tipo="<?php echo htmlspecialchars($tipo); ?>"
                              data-orario="<?php echo htmlspecialchars($orarioStr); ?>"
                              data-stato="<?php echo htmlspecialchars($stato); ?>"
-                             data-org="<?php echo htmlspecialchars($orgRow); ?>"
+                             data-org="<?php echo htmlspecialchars($orgLabel); ?>"
                              data-reparto="<?php echo htmlspecialchars($repLabel); ?>"
                              data-note="<?php echo htmlspecialchars($note); ?>">
                             <strong><?php echo htmlspecialchars($tipo); ?></strong>
@@ -364,7 +381,7 @@ $buildUrl = static function (array $extra) use ($queryBase): string {
                 <p class="mb-1"><strong>Data:</strong> <span id="mData"></span></p>
                 <p class="mb-1"><strong>Orario:</strong> <span id="mOrario"></span></p>
                 <p class="mb-1"><strong>Stato:</strong> <span id="mStato"></span></p>
-                <p class="mb-1"><strong>Struttura (organizzazione_id):</strong> <span id="mOrg"></span></p>
+                <p class="mb-1"><strong>Struttura:</strong> <span id="mOrg"></span></p>
                 <p class="mb-1"><strong>Reparto:</strong> <span id="mReparto"></span></p>
                 <p class="mb-0"><strong>Note:</strong> <span id="mNote"></span></p>
             </div>
