@@ -169,6 +169,11 @@ if ($è_admin_o_coordinatore) {
 }
 
 $etichetta_profilo = $ruolo_raw !== '' ? $ruolo_raw : ($qualifica_raw !== '' ? $qualifica_raw : 'Collaboratore');
+$queryCalendarioPersonale = http_build_query(array_filter([
+    'organizzazione_id' => $org_id_utente,
+    'reparto_id' => $reparto_id_utente,
+], static fn($v) => $v !== null && $v !== ''));
+$urlCalendarioPersonale = 'calendario_personale.php' . ($queryCalendarioPersonale !== '' ? '?' . $queryCalendarioPersonale : '');
 ?>
 <!DOCTYPE html>
 <html lang="it">
@@ -436,16 +441,39 @@ $etichetta_profilo = $ruolo_raw !== '' ? $ruolo_raw : ($qualifica_raw !== '' ? $
                     </div>
                 </div>
 
-                <!-- Sezione profilo personale / turni personali -->
+                <!-- Badge Il Mio Turno -> calendario_personale.php -->
+                <div class="col-md-4">
+                    <div class="card h-100 border-start border-primary border-4">
+                        <div class="card-body d-flex flex-column justify-content-between p-4">
+                            <div>
+                                <div class="d-flex justify-content-between align-items-center mb-3">
+                                    <div class="text-primary fs-3"><i class="bi bi-calendar2-check"></i></div>
+                                    <span class="badge bg-primary-subtle text-primary border px-2 py-1 fw-bold">Personale</span>
+                                </div>
+                                <h5 class="card-title fw-bold">Il Mio Turno</h5>
+                                <p class="card-text text-muted small">Apri il tuo calendario personale in stile agenda, esporta in .ICS e proponi cambi turno.</p>
+                            </div>
+                            <a href="<?php echo htmlspecialchars($urlCalendarioPersonale); ?>" class="btn btn-outline-primary btn-sm mt-3 fw-bold d-flex justify-content-between align-items-center">
+                                <span>Apri Il Mio Turno</span>
+                                <i class="bi bi-arrow-right"></i>
+                            </a>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Sezione Planner Mensile (ex I Miei Turni) -> planner.php -->
                 <div class="col-md-4">
                     <div class="card h-100 border-start border-secondary border-4">
                         <div class="card-body d-flex flex-column justify-content-between p-4">
                             <div>
-                                <div class="text-secondary mb-3 fs-3"><i class="bi bi-person-circle"></i></div>
-                                <h5 class="card-title fw-bold">I Miei Turni</h5>
-                                <p class="card-text text-muted small">Visualizza il tuo calendario personale dei turni assegnati e lo storico delle tue attività.</p>
+                                <div class="text-secondary mb-3 fs-3"><i class="bi bi-table"></i></div>
+                                <h5 class="card-title fw-bold">Planner Mensile</h5>
+                                <p class="card-text text-muted small">Visualizza il tabellone mensile dei turni di reparto e lo storico delle attività.</p>
                             </div>
-                            <a href="planner.php" class="btn btn-outline-secondary btn-sm mt-3 fw-bold">Visualizza Turni <i class="bi bi-arrow-right"></i></a>
+                            <a href="planner.php" class="btn btn-outline-secondary btn-sm mt-3 fw-bold d-flex justify-content-between align-items-center">
+                                <span>Apri Planner Mensile</span>
+                                <i class="bi bi-arrow-right"></i>
+                            </a>
                         </div>
                     </div>
                 </div>
