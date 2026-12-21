@@ -265,45 +265,56 @@ function verificaVincoliTurno($utente_id, $data_str, $nuovo_codice, $turno_esclu
         }
     }
 
-    // Controlla anche eventuali assenze bloccanti nella giornata (F, FERIE, 104, PE, PER, PERMESSO, FOR, CORSO)
-    $assenzeBloccanti = ['F', 'FERIE', '104', 'PE', 'PER', 'PERMESSO', 'FOR', 'CORSO'];
-    $urlAss = "assenze?utente_id=eq." . rawurlencode($utente_id) . "&data_inizio=lte." . rawurlencode($data_str) . "&data_fine=gte." . rawurlencode($data_str) . "&select=tipo_evento,tipo_assenza";
-    $assenzeGiorno = supabase_turni_request($urlAss);
-    if (is_array($assenzeGiorno)) {
-        foreach ($assenzeGiorno as $ag) {
-            $codAss = strtoupper(trim($ag['tipo_evento'] ?? $ag['tipo_assenza'] ?? ''));
-            if (in_array($codAss, $assenzeBloccanti, true)) {
-                return "ATTENZIONE: In questa giornata è presente un'assenza/permesso ({$codAss}). Non è consentito aggiungere o modificare turni sopra F/R/N/assenze bloccanti.";
-            }
-        }
-    }
-
     if (!empty($turniEsistentiCodici)) {
-        // Blocca qualsiasi aggiunta sopra assenze o riposo/notte (F, R, N)
-        $codiciNonAccumulabili = ['F', 'FERIE', '104', 'PE', 'PER', 'PERMESSO', 'FOR', 'CORSO', 'R', 'N'];
-        foreach ($turniEsistentiCodici as $es) {
-            if (in_array($es, $codiciNonAccumulabili, true)) {
-                return "ATTENZIONE: È già presente ({$es}) in questa giornata. Non è consentito aggiungere un secondo turno sopra F, R o N.";
+        if (in_array($nuovoCodiceUpper, ['RDM', 'RDP'], true)) {
+            if (count($turniEsistentiCodici) >= 2) {
+                return "ATTENZIONE: Raggiunto il limite massimo di turni assegnabili in questa giornata.";
             }
+            if (in_array($nuovoCodiceUpper, $turniEsistentiCodici, true)) {
+                return "ATTENZIONE: Il turno ({$nuovoCodiceUpper}) è già presente in questa giornata.";
+            }
+            $altroCodice = ($nuovoCodiceUpper === 'RDM') ? 'RDP' : 'RDM';
+            if (in_array($altroCodice, $turniEsistentiCodici, true)) {
+                return "ATTENZIONE: È già presente il turno ({$altroCodice}) in questa giornata. L'abbinamento con ({$nuovoCodiceUpper}) non è consentito dalle regole di reparto.";
+            }
+            return true;
         }
 
-        // Un secondo turno nella stessa giornata è consentito SOLO se il nuovo codice è RDM o RDP
-        if (!in_array($nuovoCodiceUpper, ['RDM', 'RDP'], true)) {
+        if (count($turniEsistentiCodici) === 1) {
             $esistente = $turniEsistentiCodici[0];
-            return "ATTENZIONE: È già presente un turno ({$esistente}) in questa giornata. Solo i codici RDM e RDP possono essere aggiunti come secondo turno.";
-        }
+            $consentito = false;
 
-        if (count($turniEsistentiCodici) >= 2) {
-            return "ATTENZIONE: Raggiunto il limite massimo di 2 turni assegnabili in questa giornata.";
-        }
+            if ($esistente === 'M' && $nuovoCodiceUpper === 'P') {
+                $consentito = true;
+            } elseif ($esistente === 'P' && $nuovoCodiceUpper === 'M') {
+                $consentito = true;
+            } elseif ($esistente === 'M' && $nuovoCodiceUpper === 'STP') {
+                $consentito = true;
+            } elseif ($esistente === 'STP' && $nuovoCodiceUpper === 'M') {
+                $consentito = true;
+            } elseif ($esistente === 'P' && $nuovoCodiceUpper === 'STM') {
+                $consentito = true;
+            } elseif ($esistente === 'STM' && $nuovoCodiceUpper === 'P') {
+                $consentito = true;
+            } elseif ($esistente === 'P' && $nuovoCodiceUpper === 'RDM') {
+                $consentito = true;
+            } elseif ($esistente === 'RDM' && $nuovoCodiceUpper === 'P') {
+                $consentito = true;
+            } elseif ($esistente === 'M' && $nuovoCodiceUpper === 'RDP') {
+                $consentito = true;
+            } elseif ($esistente === 'RDP' && $nuovoCodiceUpper === 'M') {
+                $consentito = true;
+            } elseif ($esistente === 'S' && $nuovoCodiceUpper === 'RN') {
+                $consentito = true;
+            } elseif ($esistente === 'RN' && $nuovoCodiceUpper === 'S') {
+                $consentito = true;
+            }
 
-        if (in_array($nuovoCodiceUpper, $turniEsistentiCodici, true)) {
-            return "ATTENZIONE: Il turno ({$nuovoCodiceUpper}) è già presente in questa giornata.";
-        }
-
-        $altroCodice = ($nuovoCodiceUpper === 'RDM') ? 'RDP' : 'RDM';
-        if (in_array($altroCodice, $turniEsistentiCodici, true)) {
-            return "ATTENZIONE: È già presente il turno ({$altroCodice}) in questa giornata. L'abbinamento con ({$nuovoCodiceUpper}) non è consentito dalle regole di reparto.";
+            if (!$consentito) {
+                return "ATTENZIONE: È già presente un turno ({$esistente}) in questa giornata. L'abbinamento con ({$nuovoCodiceUpper}) non è consentito dalle regole di reparto.";
+            }
+        } else {
+            return "ATTENZIONE: Raggiunto il limite massimo di turni assegnabili in questa giornata.";
         }
     }
 
@@ -1478,8 +1489,6 @@ $nomeMeseCorrente = $mesiNomi[$mese_selezionato] ?? '';
                         <input type="hidden" name="turno_id" id="modale_turno_id">
                         <input type="hidden" name="azione" id="modale_azione" value="aggiungi_turno_cella">
 
-                        <div id="avvisoVincoloModale" class="alert alert-info py-2 mb-3" style="display: none; font-size: 0.78rem;"></div>
-
                         <div class="mb-3" id="wrapperSelectValore">
                             <label class="form-label fw-bold" id="labelTipoTurno">Seleziona Tipo Turno / Evento</label>
                             <select name="valore" id="modale_valore" class="form-select form-select-sm">
@@ -1570,9 +1579,6 @@ $nomeMeseCorrente = $mesiNomi[$mese_selezionato] ?? '';
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
     <script>
-        const CODICI_BLOCCANTI_AGG = ['F', 'FERIE', '104', 'PE', 'PER', 'PERMESSO', 'FOR', 'CORSO', 'R', 'N'];
-        const CODICI_SOLO_SECONDO = ['RDM', 'RDP'];
-
         function impostaAzione(nomeAzione) {
             document.getElementById('modale_azione').value = nomeAzione;
         }
@@ -1594,13 +1600,6 @@ $nomeMeseCorrente = $mesiNomi[$mese_selezionato] ?? '';
             }
         }
 
-        function resettaOpzioniSelectModale(selectEl) {
-            Array.from(selectEl.options).forEach(function(opt) {
-                opt.disabled = false;
-                opt.classList.remove('text-muted', 'bg-light', 'fw-bold', 'text-success');
-            });
-        }
-
         function apriModaleTurno(utenteId, nomeOperatore, dataStr, eventi) {
             document.getElementById('modale_utente_id').value = utenteId;
             document.getElementById('modale_data').value = dataStr;
@@ -1617,20 +1616,12 @@ $nomeMeseCorrente = $mesiNomi[$mese_selezionato] ?? '';
             let selectVal = document.getElementById('modale_valore');
             let wrapperSelect = document.getElementById('wrapperSelectValore');
             let avvisoAss = document.getElementById('avvisoAssenza');
-            let avvisoVincolo = document.getElementById('avvisoVincoloModale');
             let btnElimina = document.getElementById('btnElimina');
             let btnSalva = document.getElementById('btnSalva');
             let btnAggiungi = document.getElementById('btnAggiungi');
 
             avvisoAss.style.display = 'none';
-            avvisoVincolo.style.display = 'none';
-            avvisoVincolo.className = 'alert alert-info py-2 mb-3';
             wrapperSelect.style.display = 'block';
-            resettaOpzioniSelectModale(selectVal);
-
-            const codiciPresenti = eventi.map(ev => (ev.tipo_evento || '').toUpperCase().trim()).filter(Boolean);
-            const haAssenza = eventi.some(ev => ev.fonte === 'assenze');
-            const haBloccante = codiciPresenti.some(c => CODICI_BLOCCANTI_AGG.includes(c));
 
             if (eventi.length === 0) {
                 document.getElementById('modale_turno_id').value = '';
@@ -1638,7 +1629,6 @@ $nomeMeseCorrente = $mesiNomi[$mese_selezionato] ?? '';
                 btnElimina.style.display = 'none';
                 btnSalva.style.display = 'none';
                 btnAggiungi.style.display = 'block';
-                btnAggiungi.disabled = false;
                 btnAggiungi.className = 'btn btn-sm btn-success w-100 fw-bold';
             } else {
                 let primoEv = eventi[0];
@@ -1646,7 +1636,7 @@ $nomeMeseCorrente = $mesiNomi[$mese_selezionato] ?? '';
                 selectVal.value = (primoEv.tipo_evento || '').toUpperCase();
                 document.getElementById('modale_nota').value = primoEv.note || '';
 
-                if (haAssenza) {
+                if (primoEv.fonte === 'assenze') {
                     wrapperSelect.style.display = 'none';
                     avvisoAss.style.display = 'block';
                     btnElimina.style.display = 'none';
@@ -1657,52 +1647,6 @@ $nomeMeseCorrente = $mesiNomi[$mese_selezionato] ?? '';
                     btnSalva.style.display = 'block';
                     btnAggiungi.style.display = 'block';
                     btnAggiungi.className = 'btn btn-sm btn-success w-50 fw-bold';
-
-                    if (haBloccante) {
-                        btnAggiungi.disabled = true;
-                        btnAggiungi.classList.add('opacity-50');
-                        avvisoVincolo.className = 'alert alert-warning py-2 mb-3';
-                        avvisoVincolo.innerHTML = '<i class="bi bi-lock-fill"></i> Aggiunta bloccata: su <strong>F</strong>, <strong>R</strong> o <strong>N</strong> non è consentito aggiungere un secondo turno.';
-                        avvisoVincolo.style.display = 'block';
-                    } else if (eventi.length >= 2) {
-                        btnAggiungi.disabled = true;
-                        btnAggiungi.classList.add('opacity-50');
-                        avvisoVincolo.className = 'alert alert-warning py-2 mb-3';
-                        avvisoVincolo.innerHTML = '<i class="bi bi-exclamation-triangle-fill"></i> Limite massimo raggiunto: già presenti 2 turni in questa giornata.';
-                        avvisoVincolo.style.display = 'block';
-                    } else {
-                        // Un solo turno compatibile presente: consente SOLO RDM o RDP (se non già presente/incompatibile)
-                        let consentitiAgg = CODICI_SOLO_SECONDO.filter(c => !codiciPresenti.includes(c));
-                        if (codiciPresenti.includes('RDM') || codiciPresenti.includes('RDP')) {
-                            consentitiAgg = [];
-                        }
-
-                        Array.from(selectVal.options).forEach(function(opt) {
-                            let valOpt = (opt.value || '').toUpperCase().trim();
-                            if (!valOpt) return;
-                            if (consentitiAgg.includes(valOpt)) {
-                                opt.disabled = false;
-                                opt.classList.add('text-success', 'fw-bold');
-                            } else {
-                                opt.disabled = true;
-                                opt.classList.add('text-muted', 'bg-light');
-                            }
-                        });
-
-                        if (consentitiAgg.length === 0) {
-                            btnAggiungi.disabled = true;
-                            btnAggiungi.classList.add('opacity-50');
-                            avvisoVincolo.className = 'alert alert-secondary py-2 mb-3';
-                            avvisoVincolo.innerHTML = '<i class="bi bi-info-circle-fill"></i> Nessun altro turno aggiuntivo consentito per questo abbinamento.';
-                            avvisoVincolo.style.display = 'block';
-                        } else {
-                            btnAggiungi.disabled = false;
-                            btnAggiungi.classList.remove('opacity-50');
-                            avvisoVincolo.className = 'alert alert-info py-2 mb-3';
-                            avvisoVincolo.innerHTML = '<i class="bi bi-plus-circle-fill"></i> Puoi aggiungere solo: <strong>' + consentitiAgg.join(' / ') + '</strong> (le altre opzioni sono bloccate per l\'aggiunta).';
-                            avvisoVincolo.style.display = 'block';
-                        }
-                    }
                 }
             }
 
