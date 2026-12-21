@@ -266,6 +266,20 @@ function verificaVincoliTurno($utente_id, $data_str, $nuovo_codice, $turno_esclu
     }
 
     if (!empty($turniEsistentiCodici)) {
+        if (in_array($nuovoCodiceUpper, ['RDM', 'RDP'], true)) {
+            if (count($turniEsistentiCodici) >= 2) {
+                return "ATTENZIONE: Raggiunto il limite massimo di turni assegnabili in questa giornata.";
+            }
+            if (in_array($nuovoCodiceUpper, $turniEsistentiCodici, true)) {
+                return "ATTENZIONE: Il turno ({$nuovoCodiceUpper}) è già presente in questa giornata.";
+            }
+            $altroCodice = ($nuovoCodiceUpper === 'RDM') ? 'RDP' : 'RDM';
+            if (in_array($altroCodice, $turniEsistentiCodici, true)) {
+                return "ATTENZIONE: È già presente il turno ({$altroCodice}) in questa giornata. L'abbinamento con ({$nuovoCodiceUpper}) non è consentito dalle regole di reparto.";
+            }
+            return true;
+        }
+
         if (count($turniEsistentiCodici) === 1) {
             $esistente = $turniEsistentiCodici[0];
             $consentito = false;
@@ -891,7 +905,6 @@ if (is_array($assenzeMeseData)) {
     }
 }
 
-// Calcolo ciclo riga Squadra basato sul primo dipendente subito sotto la squadra (ignora ferie/assenze)
 $squadreGruppiGriglia = [];
 foreach ($listaCollaboratori as $collab) {
     $sqKey = trim($collab['squadra'] ?? 'Senza Squadra');
@@ -931,7 +944,6 @@ foreach ($squadreGruppiGriglia as $sqKey => $membriSq) {
     }
 }
 
-// Classifica Sabato Pomeriggio esclusivamente per gli OSS (codici P o STP di sabato)
 $classificaSabatiOSS = [];
 $totaleSabatiPomeriggioOSS = 0;
 $sabatiNelMese = [];
@@ -982,7 +994,6 @@ usort($classificaSabatiOSS, function($a, $b) {
 $numeroOSS = count($classificaSabatiOSS);
 $mediaSabatiOSS = $numeroOSS > 0 ? round($totaleSabatiPomeriggioOSS / $numeroOSS, 2) : 0;
 
-// Classifica RN / RDM / RDP esclusivamente per gli Infermieri, distinta per Squadra
 $classificaInfermieriPerSquadra = [];
 $codiciReperibilitaInf = ['RN', 'RDM', 'RDP'];
 
@@ -1600,72 +1611,58 @@ $nomeMeseCorrente = $mesiNomi[$mese_selezionato] ?? '';
                 eventi = [];
             }
 
-            let selectValore = document.getElementById('modale_valore');
-            let inputTurnoId = document.getElementById('modale_turno_id');
+            document.getElementById('modaleTitolo').textContent = `${nomeOperatore} — ${dataFmt}`;
+
+            let selectVal = document.getElementById('modale_valore');
+            let wrapperSelect = document.getElementById('wrapperSelectValore');
+            let avvisoAss = document.getElementById('avvisoAssenza');
             let btnElimina = document.getElementById('btnElimina');
             let btnSalva = document.getElementById('btnSalva');
             let btnAggiungi = document.getElementById('btnAggiungi');
-            let avvisoAssenza = document.getElementById('avvisoAssenza');
 
-            if (eventi.length > 0) {
-                let evento = eventi[0];
-                let isAssenza = (evento.fonte === 'assenze');
-                document.getElementById('modale_nota').value = evento.note || '';
+            avvisoAss.style.display = 'none';
+            wrapperSelect.style.display = 'block';
 
-                if (isAssenza) {
-                    document.getElementById('modaleTitolo').innerText = "Visualizza Assenza - " + nomeOperatore + " (" + dataFmt + ")";
-                    inputTurnoId.value = '';
-                    selectValore.value = (evento.tipo_evento || '').toUpperCase().trim();
-                    selectValore.disabled = false;
-
-                    btnElimina.style.display = 'none';
-                    btnSalva.style.display = 'none';
-                    btnAggiungi.style.display = 'none';
-                    avvisoAssenza.style.display = 'block';
-                } else {
-                    document.getElementById('modaleTitolo').innerText = "Gestione Turno - " + nomeOperatore + " (" + dataFmt + ")";
-                    inputTurnoId.value = evento.id || '';
-                    selectValore.value = (evento.tipo_evento || '').toUpperCase().trim();
-                    selectValore.disabled = false;
-
-                    btnElimina.style.display = 'block';
-                    btnSalva.style.display = 'block';
-                    btnAggiungi.style.display = 'block';
-                    avvisoAssenza.style.display = 'none';
-                }
-            } else {
-                document.getElementById('modaleTitolo').innerText = "Aggiungi Turno - " + nomeOperatore + " (" + dataFmt + ")";
-                inputTurnoId.value = '';
-                selectValore.value = '';
-                selectValore.disabled = false;
-
+            if (eventi.length === 0) {
+                document.getElementById('modale_turno_id').value = '';
+                selectVal.value = '';
                 btnElimina.style.display = 'none';
                 btnSalva.style.display = 'none';
                 btnAggiungi.style.display = 'block';
-                avvisoAssenza.style.display = 'none';
+                btnAggiungi.className = 'btn btn-sm btn-success w-100 fw-bold';
+            } else {
+                let primoEv = eventi[0];
+                document.getElementById('modale_turno_id').value = primoEv.id || '';
+                selectVal.value = (primoEv.tipo_evento || '').toUpperCase();
+                document.getElementById('modale_nota').value = primoEv.note || '';
+
+                if (primoEv.fonte === 'assenze') {
+                    wrapperSelect.style.display = 'none';
+                    avvisoAss.style.display = 'block';
+                    btnElimina.style.display = 'none';
+                    btnSalva.style.display = 'none';
+                    btnAggiungi.style.display = 'none';
+                } else {
+                    btnElimina.style.display = 'block';
+                    btnSalva.style.display = 'block';
+                    btnAggiungi.style.display = 'block';
+                    btnAggiungi.className = 'btn btn-sm btn-success w-50 fw-bold';
+                }
             }
 
             let modalEl = document.getElementById('modalGestioneTurno');
-            let modal = bootstrap.Modal.getOrCreateInstance(modalEl);
-            modal.show();
-        }
-
-        function apriModalePulisciSingolo(utenteId, nomeOperatore) {
-            document.getElementById('input_utente_target_id').value = utenteId;
-            document.getElementById('nomeOperatoreTarget').innerText = nomeOperatore;
-            let modalEl = document.getElementById('modalPulisciSingolo');
-            let modal = bootstrap.Modal.getOrCreateInstance(modalEl);
-            modal.show();
+            let modalInstance = bootstrap.Modal.getOrCreateInstance(modalEl);
+            modalInstance.show();
         }
 
         document.addEventListener('DOMContentLoaded', function() {
-            document.querySelectorAll('.cella-interattiva').forEach(function(td) {
-                td.addEventListener('click', function() {
+            document.querySelectorAll('.cella-interattiva').forEach(function(cella) {
+                cella.addEventListener('click', function() {
                     let uid = this.getAttribute('data-uid') || '';
                     let nome = this.getAttribute('data-nome') || '';
                     let dataStr = this.getAttribute('data-data') || '';
-                    let b64 = this.getAttribute('data-eventi-b64') || '';
-                    let eventi = decodificaEventiB64(b64);
+                    let eventiB64 = this.getAttribute('data-eventi-b64') || '';
+                    let eventi = decodificaEventiB64(eventiB64);
                     apriModaleTurno(uid, nome, dataStr, eventi);
                 });
             });
@@ -1675,7 +1672,10 @@ $nomeMeseCorrente = $mesiNomi[$mese_selezionato] ?? '';
                     e.stopPropagation();
                     let uid = this.getAttribute('data-uid') || '';
                     let nome = this.getAttribute('data-nome') || '';
-                    apriModalePulisciSingolo(uid, nome);
+                    document.getElementById('input_utente_target_id').value = uid;
+                    document.getElementById('nomeOperatoreTarget').textContent = nome;
+                    let modalSingolo = bootstrap.Modal.getOrCreateInstance(document.getElementById('modalPulisciSingolo'));
+                    modalSingolo.show();
                 });
             });
         });
