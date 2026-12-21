@@ -46,6 +46,7 @@ function supabase_turni_request($endpoint, $method = 'GET', $data = null) {
         $headers[] = 'Prefer: return=representation';
     } elseif ($method === 'DELETE') {
         curl_setopt($ch, CURLOPT_CUSTOMREQUEST, 'DELETE');
+        curl_setopt($ch, CURLOPT_POSTFIELDS, null);
         $headers[] = 'Prefer: return=representation';
     }
 
@@ -432,7 +433,7 @@ $redirectQueryTurni = http_build_query([
 $cicloTurniBase = ['M', 'P', 'N', 'S', 'R'];
 $codiciAssenzaFerie = ['F', 'FERIE', '104', 'PE', 'PER', 'PERMESSO', 'FOR', 'CORSO'];
 
-function èSquadraTurnistaValida($nomeSquadra) {
+function isSquadraTurnistaValida($nomeSquadra) {
     $s = trim((string)$nomeSquadra);
     if ($s === '' || strcasecmp($s, 'Senza Squadra') === 0 || strcasecmp($s, 'Mattinieri') === 0) {
         return false;
@@ -468,12 +469,6 @@ function isOperatoreInfermiere($operatore) {
     return false;
 }
 
-/**
- * Calcola l'indice di ciclo (0..4 in M,P,N,S,R) allineato al calendario continuo.
- * Le ferie/assenze NON fanno avanzare né saltare il conteggio del ciclo:
- * un turno M/P/N in un giorno g fissa il ciclo, e i giorni successivi (anche dopo ferie)
- * proseguono esattamente come se i giorni di ferie fossero scorsi nel calendario.
- */
 function calcolaIndiceGiorno1Ciclo($eventiOperatoreMese, $giorniNelMese, $cicloTurniBase, $codiciAssenzaFerie) {
     $cntCiclo = count($cicloTurniBase);
     for ($g = 1; $g <= $giorniNelMese; $g++) {
@@ -550,7 +545,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $squadreGruppi = [];
         foreach ($listaCollaboratori as $collab) {
             $sqName = trim($collab['squadra'] ?? 'Senza Squadra');
-            if (!èSquadraTurnistaValida($sqName)) {
+            if (!isSquadraTurnistaValida($sqName)) {
                 continue;
             }
             $squadreGruppi[$sqName][] = $collab;
@@ -565,7 +560,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 continue;
             }
 
-            // Determina l'indice di ciclo della squadra dal primo operatore con un turno base (M,P,N,S,R)
             $idxGiorno1Squadra = null;
             foreach ($membriSquadra as $membroChk) {
                 $idxChk = calcolaIndiceGiorno1Ciclo($turniAttuali[$membroChk['id']] ?? [], $giorni_nel_mese, $cicloTurniBase, $codiciAssenzaFerie);
@@ -590,7 +584,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $uIdM = $membro['id'];
                     $esistentiG = $turniAttuali[$uIdM][$g] ?? [];
 
-                    // Se il giorno ha già un evento/assenza/ferie, NON sovrascrive ma il ciclo continua normalmente
                     $haAssenzaG = isset($assenzeAttuali[$uIdM][$g]);
                     $haFerieOEvento = !empty($esistentiG);
                     foreach ($esistentiG as $eg) {
@@ -805,6 +798,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $_SESSION['flash_messaggio'] = $checkVincoli;
                 $_SESSION['flash_tipo'] = "danger";
             }
+        } else {
+            $_SESSION['flash_messaggio'] = "Dati non validi per l'assegnazione manuale.";
+            $_SESSION['flash_tipo'] = "danger";
         }
         header("Location: turni.php?" . $redirectQueryTurni);
         exit;
@@ -843,8 +839,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
                 $seqAttiva = !empty($sequenza_array) ? $sequenza_array : ['M', 'P', 'N', 'S', 'R'];
 
-                // Recupera storico pianificazione e assenze fino a data_fine_gen per calcolare la fase reale
-                // ignorando le ferie/assenze nel conteggio e continuando il ciclo dopo le ferie
                 $idsEscAI = implode(',', array_map('rawurlencode', $operatori_target));
                 $storicoTurni = supabase_turni_request("pianificazione?select=utente_id,data_inizio,tipo_evento&utente_id=in.($idsEscAI)&data_inizio=lte." . urlencode($data_fine_gen . ' 23:59:59') . "&order=data_inizio.asc");
                 $storicoAssenze = supabase_turni_request("assenze?select=utente_id,data_inizio,data_fine,tipo_evento,tipo_assenza&utente_id=in.($idsEscAI)&data_inizio=lte." . urlencode($data_fine_gen) . "&data_fine=gte." . urlencode($data_inizio_gen));
@@ -895,7 +889,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     foreach ($opMap as $dKey => $codsDay) {
                         foreach ($codsDay as $cDay) {
                             if (in_array($cDay, $codiciAssenzaFerie, true)) {
-                                // Ferie/assenze non entrano nel conteggio M/P/N
                                 $cntFerie++;
                                 continue;
                             }
@@ -913,22 +906,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         }
                     }
 
-                    // Se il turno di partenza è esplicito, calcola l'indice da esso; altrimenti dall'ultimo turno lavorato
                     $turnoBase = (!empty($turno_partenza) && in_array($turno_partenza, $seqAttiva, true))
                         ? $turno_partenza
                         : $ultimoTurnoLavorato;
 
                     $prossimoTurnoDopoFerie = null;
                     $giorniAttesiPerData = [];
+                    $dataAncora = $ultimaDataLavorata ?? date('Y-m-d', strtotime($data_inizio_gen . ' -1 day'));
 
                     if ($turnoBase !== null && $cntSeq > 0) {
                         $idxBase = array_search($turnoBase, $seqAttiva, true);
-                        $dataAncora = $ultimaDataLavorata ?? date('Y-m-d', strtotime($data_inizio_gen . ' -1 day'));
                         $tsAnc = strtotime($dataAncora);
                         $tsIni = strtotime($data_inizio_gen);
                         $tsFin = strtotime($data_fine_gen);
 
-                        // Giorno successivo all'ancora (anche se in mezzo ci sono ferie)
                         $diffGiorni = max(1, (int)round(($tsIni - $tsAnc) / 86400));
                         $prossimoTurnoDopoFerie = $seqAttiva[($idxBase + $diffGiorni) % $cntSeq];
 
@@ -960,6 +951,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         'ferie_escluse_da_mpn' => $cntFerie
                     ];
                     $ancoreCicloOperatori[$uidOp] = [
+                        'data_ancora' => $dataAncora,
+                        'turno_ancora' => $turnoBase,
                         'ultimo_turno_lavorato' => $ultimoTurnoLavorato,
                         'ultima_data_lavorata' => $ultimaDataLavorata,
                         'turno_atteso_inizio_dopo_ferie' => $prossimoTurnoDopoFerie,
@@ -1062,7 +1055,7 @@ if (is_array($assenzeMeseData)) {
 
             if (!$giaPresente) {
                 $mappaTurniGriglia[$uId][$giornoNum][] = [
-                    'id' => $as['id'] ?? 'ass_' . rand(1000,9999),
+                    'id' => $as['id'] ?? 'ass_' . rand(1000, 9999),
                     'tipo_evento' => $tipoEvento,
                     'stato' => $statoAssenza,
                     'note' => $as['note'] ?? '',
@@ -1084,7 +1077,7 @@ foreach ($listaCollaboratori as $collab) {
 $turnoSquadraGiorno = [];
 $cntCicloGriglia = count($cicloTurniBase);
 foreach ($squadreGruppiGriglia as $sqKey => $membriSq) {
-    if (!èSquadraTurnistaValida($sqKey) || empty($membriSq)) {
+    if (!isSquadraTurnistaValida($sqKey) || empty($membriSq)) {
         continue;
     }
 
@@ -1480,19 +1473,19 @@ $nomeMeseCorrente = $mesiNomi[$mese_selezionato] ?? '';
                                     if ($ultimaSquadra !== $squadraCollab) {
                                         $ultimaSquadra = $squadraCollab;
                                 ?>
-                                    <tr class="tr-sezione-squadra">
-                                        <td class="col-squadra-sticky">
-                                            <i class="bi bi-people-fill me-1"></i> Squadra: <?php echo htmlspecialchars($squadraCollab); ?>
-                                        </td>
-                                        <?php for ($g = 1; $g <= $giorni_nel_mese; $g++) {
-                                            $turnoSq = $turnoSquadraGiorno[$squadraCollab][$g] ?? '';
-                                        ?>
-                                            <td>
-                                                <span class="testo-turno-squadra"><?php echo htmlspecialchars($turnoSq); ?></span>
+                                        <tr class="tr-sezione-squadra">
+                                            <td class="col-squadra-sticky">
+                                                <i class="bi bi-people-fill me-1"></i> Squadra: <?php echo htmlspecialchars($squadraCollab); ?>
                                             </td>
-                                        <?php } ?>
-                                    </tr>
-                                <?php } ?>
+                                            <?php for ($g = 1; $g <= $giorni_nel_mese; $g++) {
+                                                $turnoSq = $turnoSquadraGiorno[$squadraCollab][$g] ?? '';
+                                            ?>
+                                                <td>
+                                                    <span class="testo-turno-squadra"><?php echo htmlspecialchars($turnoSq); ?></span>
+                                                </td>
+                                            <?php } ?>
+                                        </tr>
+                                    <?php } ?>
                                     <tr>
                                         <td class="col-operatore-sticky" title="<?php echo htmlspecialchars($nomeCollab); ?>">
                                             <div class="d-flex justify-content-between align-items-center">
@@ -1634,7 +1627,6 @@ $nomeMeseCorrente = $mesiNomi[$mese_selezionato] ?? '';
 
     </div>
 
-    <!-- MODALE GESTIONE TURNO CELLA -->
     <div class="modal fade" id="modalGestioneTurno" tabindex="-1" aria-hidden="true">
         <div class="modal-dialog modal-dialog-centered">
             <div class="modal-content">
@@ -1689,7 +1681,6 @@ $nomeMeseCorrente = $mesiNomi[$mese_selezionato] ?? '';
         </div>
     </div>
 
-    <!-- MODALE PULIZIA MESE REPARTO -->
     <div class="modal fade" id="modalPulisciTurni" tabindex="-1" aria-hidden="true">
         <div class="modal-dialog modal-dialog-centered">
             <div class="modal-content">
@@ -1713,7 +1704,6 @@ $nomeMeseCorrente = $mesiNomi[$mese_selezionato] ?? '';
         </div>
     </div>
 
-    <!-- MODALE PULIZIA MESE SINGOLO OPERATORE -->
     <div class="modal fade" id="modalPulisciSingolo" tabindex="-1" aria-hidden="true">
         <div class="modal-dialog modal-dialog-centered">
             <div class="modal-content">
