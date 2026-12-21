@@ -430,6 +430,7 @@ $redirectQueryTurni = http_build_query([
 ]);
 
 $cicloTurniBase = ['M', 'P', 'N', 'S', 'R'];
+$codiciAssenzaFerie = ['F', 'FERIE', '104', 'PE', 'PER', 'PERMESSO', 'FOR', 'CORSO'];
 
 function èSquadraTurnistaValida($nomeSquadra) {
     $s = trim((string)$nomeSquadra);
@@ -467,6 +468,31 @@ function isOperatoreInfermiere($operatore) {
     return false;
 }
 
+/**
+ * Calcola l'indice di ciclo (0..4 in M,P,N,S,R) allineato al calendario continuo.
+ * Le ferie/assenze NON fanno avanzare né saltare il conteggio del ciclo:
+ * un turno M/P/N in un giorno g fissa il ciclo, e i giorni successivi (anche dopo ferie)
+ * proseguono esattamente come se i giorni di ferie fossero scorsi nel calendario.
+ */
+function calcolaIndiceGiorno1Ciclo($eventiOperatoreMese, $giorniNelMese, $cicloTurniBase, $codiciAssenzaFerie) {
+    $cntCiclo = count($cicloTurniBase);
+    for ($g = 1; $g <= $giorniNelMese; $g++) {
+        $evG = $eventiOperatoreMese[$g] ?? [];
+        foreach ($evG as $evItem) {
+            $fonte = $evItem['fonte'] ?? '';
+            $codItem = strtoupper(trim($evItem['tipo_evento'] ?? ''));
+            if ($fonte === 'assenze' || in_array($codItem, $codiciAssenzaFerie, true)) {
+                continue;
+            }
+            if (in_array($codItem, $cicloTurniBase, true)) {
+                $idxPartenza = array_search($codItem, $cicloTurniBase, true);
+                return ($idxPartenza - (($g - 1) % $cntCiclo) + $cntCiclo) % $cntCiclo;
+            }
+        }
+    }
+    return null;
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $csrf_token = $_POST['csrf'] ?? '';
     if (!hash_equals($_SESSION['csrf'], $csrf_token)) {
@@ -484,6 +510,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     if ($azione === 'crea_turno_squadre_turnisti') {
         $turniAttuali = [];
+        $assenzeAttuali = [];
+
         if (!empty($idsUtentiReparto)) {
             $idsEsc = implode(',', array_map('rawurlencode', $idsUtentiReparto));
             $qTurni = "pianificazione?select=id,utente_id,data_inizio,tipo_evento&data_inizio=gte." . $primo_giorno_tab . "&data_inizio=lt." . $primo_giorno_prossimo_tab . "&utente_id=in.($idsEsc)";
@@ -492,7 +520,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 foreach ($resT as $rt) {
                     $uIdT = $rt['utente_id'];
                     $gNumT = intval(date('d', strtotime($rt['data_inizio'])));
-                    $turniAttuali[$uIdT][$gNumT][] = $rt;
+                    $turniAttuali[$uIdT][$gNumT][] = [
+                        'id' => $rt['id'],
+                        'tipo_evento' => strtoupper(trim($rt['tipo_evento'] ?? '')),
+                        'fonte' => 'pianificazione'
+                    ];
+                }
+            }
+
+            $qAss = "assenze?select=id,utente_id,data_inizio,data_fine,tipo_evento,tipo_assenza&data_inizio=lte." . $ultimo_giorno_tab . "&data_fine=gte." . $primo_giorno_tab . "&utente_id=in.($idsEsc)";
+            $resA = supabase_turni_request($qAss);
+            if (is_array($resA)) {
+                foreach ($resA as $ra) {
+                    $uIdA = $ra['utente_id'];
+                    $codA = strtoupper(trim($ra['tipo_evento'] ?? $ra['tipo_assenza'] ?? 'F'));
+                    $dIniA = max($primo_giorno_tab, substr($ra['data_inizio'], 0, 10));
+                    $dFinA = min($ultimo_giorno_tab, substr($ra['data_fine'] ?? $ra['data_inizio'], 0, 10));
+                    $tsCur = strtotime($dIniA);
+                    $tsEnd = strtotime($dFinA);
+                    while ($tsCur <= $tsEnd) {
+                        $gA = intval(date('d', $tsCur));
+                        $assenzeAttuali[$uIdA][$gA] = $codA;
+                        $tsCur = strtotime('+1 day', $tsCur);
+                    }
                 }
             }
         }
@@ -508,40 +558,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         $turniInseritiCount = 0;
         $squadreElaborate = 0;
+        $cntCiclo = count($cicloTurniBase);
 
         foreach ($squadreGruppi as $sqName => $membriSquadra) {
             if (empty($membriSquadra)) {
                 continue;
             }
 
-            $primoMembro = $membriSquadra[0];
-            $primoUid = $primoMembro['id'];
-
-            $turnoPartenza = null;
-            $giornoPartenza = 1;
-
-            for ($g = 1; $g <= $giorni_nel_mese; $g++) {
-                $evPrimo = $turniAttuali[$primoUid][$g] ?? [];
-                foreach ($evPrimo as $evItem) {
-                    $codItem = strtoupper(trim($evItem['tipo_evento'] ?? ''));
-                    if (in_array($codItem, $cicloTurniBase, true)) {
-                        $turnoPartenza = $codItem;
-                        $giornoPartenza = $g;
-                        break 2;
-                    }
+            // Determina l'indice di ciclo della squadra dal primo operatore con un turno base (M,P,N,S,R)
+            $idxGiorno1Squadra = null;
+            foreach ($membriSquadra as $membroChk) {
+                $idxChk = calcolaIndiceGiorno1Ciclo($turniAttuali[$membroChk['id']] ?? [], $giorni_nel_mese, $cicloTurniBase, $codiciAssenzaFerie);
+                if ($idxChk !== null) {
+                    $idxGiorno1Squadra = $idxChk;
+                    break;
                 }
             }
 
-            if ($turnoPartenza === null) {
+            if ($idxGiorno1Squadra === null) {
                 continue;
             }
 
             $squadreElaborate++;
-            $idxPartenza = array_search($turnoPartenza, $cicloTurniBase, true);
-            $idxGiorno1 = ($idxPartenza - (($giornoPartenza - 1) % count($cicloTurniBase)) + count($cicloTurniBase)) % count($cicloTurniBase);
 
             for ($g = 1; $g <= $giorni_nel_mese; $g++) {
-                $idxTurnoG = ($idxGiorno1 + ($g - 1)) % count($cicloTurniBase);
+                $idxTurnoG = ($idxGiorno1Squadra + ($g - 1)) % $cntCiclo;
                 $codTurnoG = $cicloTurniBase[$idxTurnoG];
                 $dataCellStr = sprintf('%04d-%02d-%02d', $anno_selezionato, $mese_selezionato, $g);
 
@@ -549,17 +590,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $uIdM = $membro['id'];
                     $esistentiG = $turniAttuali[$uIdM][$g] ?? [];
 
-                    $haGiaTurnoCiclo = false;
-                    $haQualsiasiEvento = !empty($esistentiG);
+                    // Se il giorno ha già un evento/assenza/ferie, NON sovrascrive ma il ciclo continua normalmente
+                    $haAssenzaG = isset($assenzeAttuali[$uIdM][$g]);
+                    $haFerieOEvento = !empty($esistentiG);
                     foreach ($esistentiG as $eg) {
                         $cEg = strtoupper(trim($eg['tipo_evento'] ?? ''));
-                        if (in_array($cEg, $cicloTurniBase, true)) {
-                            $haGiaTurnoCiclo = true;
-                            break;
+                        if (in_array($cEg, $codiciAssenzaFerie, true)) {
+                            $haFerieOEvento = true;
                         }
                     }
 
-                    if ($haQualsiasiEvento || $haGiaTurnoCiclo) {
+                    if ($haAssenzaG || $haFerieOEvento) {
                         continue;
                     }
 
@@ -586,10 +627,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         if ($squadreElaborate > 0) {
-            $_SESSION['flash_messaggio'] = "Ciclo generato su {$squadreElaborate} squadre turniste ({$turniInseritiCount} turni inseriti). I mattinieri / fuori squadra non sono stati modificati.";
+            $_SESSION['flash_messaggio'] = "Ciclo generato su {$squadreElaborate} squadre turniste ({$turniInseritiCount} turni inseriti). Ferie/assenze non alterano la sequenza.";
             $_SESSION['flash_tipo'] = "success";
         } else {
-            $_SESSION['flash_messaggio'] = "Nessun primo turno del ciclo (M, P, N, S, R) trovato sul primo dipendente delle squadre turniste per avviare la sequenza.";
+            $_SESSION['flash_messaggio'] = "Nessun primo turno del ciclo (M, P, N, S, R) trovato nelle squadre turniste per avviare la sequenza.";
             $_SESSION['flash_tipo'] = "warning";
         }
 
@@ -800,6 +841,131 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         }
                     }
                 }
+                $seqAttiva = !empty($sequenza_array) ? $sequenza_array : ['M', 'P', 'N', 'S', 'R'];
+
+                // Recupera storico pianificazione e assenze fino a data_fine_gen per calcolare la fase reale
+                // ignorando le ferie/assenze nel conteggio e continuando il ciclo dopo le ferie
+                $idsEscAI = implode(',', array_map('rawurlencode', $operatori_target));
+                $storicoTurni = supabase_turni_request("pianificazione?select=utente_id,data_inizio,tipo_evento&utente_id=in.($idsEscAI)&data_inizio=lte." . urlencode($data_fine_gen . ' 23:59:59') . "&order=data_inizio.asc");
+                $storicoAssenze = supabase_turni_request("assenze?select=utente_id,data_inizio,data_fine,tipo_evento,tipo_assenza&utente_id=in.($idsEscAI)&data_inizio=lte." . urlencode($data_fine_gen) . "&data_fine=gte." . urlencode($data_inizio_gen));
+
+                $assenzePerOpData = [];
+                if (is_array($storicoAssenze)) {
+                    foreach ($storicoAssenze as $sa) {
+                        $uidSa = $sa['utente_id'];
+                        $codSa = strtoupper(trim($sa['tipo_evento'] ?? $sa['tipo_assenza'] ?? 'F'));
+                        $dIniSa = substr($sa['data_inizio'], 0, 10);
+                        $dFinSa = substr($sa['data_fine'] ?? $sa['data_inizio'], 0, 10);
+                        $tsC = strtotime($dIniSa);
+                        $tsE = strtotime($dFinSa);
+                        while ($tsC <= $tsE) {
+                            $assenzePerOpData[$uidSa][date('Y-m-d', $tsC)] = $codSa;
+                            $tsC = strtotime('+1 day', $tsC);
+                        }
+                    }
+                }
+
+                $turniPerOpData = [];
+                if (is_array($storicoTurni)) {
+                    foreach ($storicoTurni as $st) {
+                        $uidSt = $st['utente_id'];
+                        $dSt = substr($st['data_inizio'], 0, 10);
+                        $codSt = strtoupper(trim($st['tipo_evento'] ?? ''));
+                        if ($codSt !== '') {
+                            $turniPerOpData[$uidSt][$dSt][] = $codSt;
+                        }
+                    }
+                }
+
+                $conteggiOperatori = [];
+                $ancoreCicloOperatori = [];
+                $cntSeq = count($seqAttiva);
+
+                foreach ($operatori_target as $uidOp) {
+                    $cntM = 0;
+                    $cntP = 0;
+                    $cntN = 0;
+                    $cntFerie = 0;
+                    $ultimoTurnoLavorato = null;
+                    $ultimaDataLavorata = null;
+
+                    $opMap = $turniPerOpData[$uidOp] ?? [];
+                    ksort($opMap);
+
+                    foreach ($opMap as $dKey => $codsDay) {
+                        foreach ($codsDay as $cDay) {
+                            if (in_array($cDay, $codiciAssenzaFerie, true)) {
+                                // Ferie/assenze non entrano nel conteggio M/P/N
+                                $cntFerie++;
+                                continue;
+                            }
+                            if ($cDay === 'M') {
+                                $cntM++;
+                            } elseif ($cDay === 'P') {
+                                $cntP++;
+                            } elseif ($cDay === 'N') {
+                                $cntN++;
+                            }
+                            if (in_array($cDay, $seqAttiva, true)) {
+                                $ultimoTurnoLavorato = $cDay;
+                                $ultimaDataLavorata = $dKey;
+                            }
+                        }
+                    }
+
+                    // Se il turno di partenza è esplicito, calcola l'indice da esso; altrimenti dall'ultimo turno lavorato
+                    $turnoBase = (!empty($turno_partenza) && in_array($turno_partenza, $seqAttiva, true))
+                        ? $turno_partenza
+                        : $ultimoTurnoLavorato;
+
+                    $prossimoTurnoDopoFerie = null;
+                    $giorniAttesiPerData = [];
+
+                    if ($turnoBase !== null && $cntSeq > 0) {
+                        $idxBase = array_search($turnoBase, $seqAttiva, true);
+                        $dataAncora = $ultimaDataLavorata ?? date('Y-m-d', strtotime($data_inizio_gen . ' -1 day'));
+                        $tsAnc = strtotime($dataAncora);
+                        $tsIni = strtotime($data_inizio_gen);
+                        $tsFin = strtotime($data_fine_gen);
+
+                        // Giorno successivo all'ancora (anche se in mezzo ci sono ferie)
+                        $diffGiorni = max(1, (int)round(($tsIni - $tsAnc) / 86400));
+                        $prossimoTurnoDopoFerie = $seqAttiva[($idxBase + $diffGiorni) % $cntSeq];
+
+                        for ($tsD = $tsIni; $tsD <= $tsFin; $tsD = strtotime('+1 day', $tsD)) {
+                            $dStr = date('Y-m-d', $tsD);
+                            $delta = (int)round(($tsD - $tsAnc) / 86400);
+                            $codAtteso = $seqAttiva[($idxBase + $delta) % $cntSeq];
+                            $isFerieD = isset($assenzePerOpData[$uidOp][$dStr]);
+                            if (!$isFerieD && isset($turniPerOpData[$uidOp][$dStr])) {
+                                foreach ($turniPerOpData[$uidOp][$dStr] as $cEx) {
+                                    if (in_array($cEx, $codiciAssenzaFerie, true)) {
+                                        $isFerieD = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            $giorniAttesiPerData[$dStr] = [
+                                'turno_ciclo' => $codAtteso,
+                                'in_ferie' => $isFerieD,
+                                'conteggiato_nel_ciclo' => true
+                            ];
+                        }
+                    }
+
+                    $conteggiOperatori[$uidOp] = [
+                        'M' => $cntM,
+                        'P' => $cntP,
+                        'N' => $cntN,
+                        'ferie_escluse_da_mpn' => $cntFerie
+                    ];
+                    $ancoreCicloOperatori[$uidOp] = [
+                        'ultimo_turno_lavorato' => $ultimoTurnoLavorato,
+                        'ultima_data_lavorata' => $ultimaDataLavorata,
+                        'turno_atteso_inizio_dopo_ferie' => $prossimoTurnoDopoFerie,
+                        'giorni_attesi' => $giorniAttesiPerData
+                    ];
+                }
 
                 $payloadAI = [
                     'organizzazione_id' => $clean_org_id,
@@ -810,14 +976,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     'operatori_ids' => $operatori_target,
                     'utenti_ids' => $operatori_target,
                     'turno_partenza' => (!empty($turno_partenza) && in_array($turno_partenza, $validCodiciTurno)) ? $turno_partenza : null,
-                    'sequenza_turni' => !empty($sequenza_array) ? $sequenza_array : ['M', 'P', 'N', 'S', 'R'],
+                    'sequenza_turni' => $seqAttiva,
                     'rispetta_ferie' => $rispetta_ferie,
-                    'riposo_domenicale' => $riposo_domenicale
+                    'riposo_domenicale' => $riposo_domenicale,
+                    'ferie_salta_conteggio' => false,
+                    'ferie_avanzano_ciclo' => true,
+                    'conteggi_operatori' => $conteggiOperatori,
+                    'ancore_ciclo_operatori' => $ancoreCicloOperatori
                 ];
 
                 $risultatoAI = call_python_engine_genera($payloadAI);
                 if (isset($risultatoAI['success']) && $risultatoAI['success'] === true) {
-                    $_SESSION['flash_messaggio'] = "Generazione turni tramite AI completata con successo!";
+                    $_SESSION['flash_messaggio'] = "Generazione turni tramite AI completata con successo (ferie escluse dal conteggio M/P/N, ciclo proseguito dopo le ferie).";
                     $_SESSION['flash_tipo'] = "success";
                 } else {
                     $detErr = $risultatoAI['response'] ?? $risultatoAI['error'] ?? 'Sconosciuto';
@@ -912,33 +1082,24 @@ foreach ($listaCollaboratori as $collab) {
 }
 
 $turnoSquadraGiorno = [];
+$cntCicloGriglia = count($cicloTurniBase);
 foreach ($squadreGruppiGriglia as $sqKey => $membriSq) {
     if (!èSquadraTurnistaValida($sqKey) || empty($membriSq)) {
         continue;
     }
 
-    $primoUidSq = $membriSq[0]['id'];
-    $turnoTrovato = null;
-    $giornoTrovato = 1;
-
-    for ($g = 1; $g <= $giorni_nel_mese; $g++) {
-        $evPrimo = $mappaTurniGriglia[$primoUidSq][$g] ?? [];
-        foreach ($evPrimo as $evItem) {
-            $codItem = strtoupper(trim($evItem['tipo_evento'] ?? ''));
-            if (($evItem['fonte'] ?? '') !== 'assenze' && in_array($codItem, $cicloTurniBase, true)) {
-                $turnoTrovato = $codItem;
-                $giornoTrovato = $g;
-                break 2;
-            }
+    $idxG1 = null;
+    foreach ($membriSq as $membroSq) {
+        $idxChk = calcolaIndiceGiorno1Ciclo($mappaTurniGriglia[$membroSq['id']] ?? [], $giorni_nel_mese, $cicloTurniBase, $codiciAssenzaFerie);
+        if ($idxChk !== null) {
+            $idxG1 = $idxChk;
+            break;
         }
     }
 
-    if ($turnoTrovato !== null) {
-        $idxTrovato = array_search($turnoTrovato, $cicloTurniBase, true);
-        $idxG1 = ($idxTrovato - (($giornoTrovato - 1) % count($cicloTurniBase)) + count($cicloTurniBase)) % count($cicloTurniBase);
-
+    if ($idxG1 !== null) {
         for ($g = 1; $g <= $giorni_nel_mese; $g++) {
-            $idxG = ($idxG1 + ($g - 1)) % count($cicloTurniBase);
+            $idxG = ($idxG1 + ($g - 1)) % $cntCicloGriglia;
             $turnoSquadraGiorno[$sqKey][$g] = $cicloTurniBase[$idxG];
         }
     }
